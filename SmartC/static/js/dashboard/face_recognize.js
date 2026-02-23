@@ -1,5 +1,6 @@
 // Global variables
 let recognitionInterval = null;
+let animationFrameId = null; // For requestAnimationFrame
 let isProcessing = false;
 let autoRecognition = true;
 let enableTracking = true;
@@ -12,6 +13,16 @@ let lastRecognitionTime = null;
 let sessionId = null;
 let attendanceToggle = false; // ADDED
 let markedAttendance = new Set(); // ADDED - Track already marked attendance today
+
+// WebSocket variables
+let ws = null;
+let wsConnected = false;
+let wsReconnectAttempts = 0;
+let wsMaxReconnectAttempts = 5;
+let wsReconnectDelay = 2000;
+let useWebSocket = true; // Toggle between WebSocket and HTTP
+let lastFrameTime = 0;
+let targetFPS = 10; // Target frames per second for WebSocket streaming
 
 // Tracking statistics
 let trackingStats = {
@@ -1484,19 +1495,281 @@ function updateTrackingStats(faces) {
 
 // Start/stop recognition
 function startRecognition() {
-    if (!recognitionInterval) {
-        recognitionInterval = setInterval(recognizeFrame, 2000); // Every 2 seconds
-        // Also recognize immediately
-        recognizeFrame();
+    if (useWebSocket) {
+        // Connect WebSocket first
+        connectWebSocket();
+    }
+    
+    // Start animation loop
+    if (!animationFrameId) {
+        lastFrameTime = performance.now();
+        requestAnimationLoop();
     }
 }
 
 function stopRecognition() {
-    if (recognitionInterval) {
-        clearInterval(recognitionInterval);
-        recognitionInterval = null;
+    // Cancel animation frame
+    if (animationFrameId) {
+        cancelAnimationFrame(animationFrameId);
+        animationFrameId = null;
+    }
+    
+    // Close WebSocket if connected
+    if (ws && wsConnected) {
+        ws.close();
+        ws = null;
+        wsConnected = false;
     }
 }
+
+// Animation loop using requestAnimationFrame
+function requestAnimationLoop() {
+    if (!cameraActive || !autoRecognition) {
+        animationFrameId = null;
+        return;
+    }
+    
+    const currentTime = performance.now();
+    const deltaTime = currentTime - lastFrameTime;
+    const targetInterval = 1000 / targetFPS; // milliseconds per frame
+    
+    // Only process if enough time has passed (frame rate limiting)
+    if (deltaTime >= targetInterval) {
+        lastFrameTime = currentTime - (deltaTime % targetInterval);
+        
+        if (useWebSocket && wsConnected) {
+            // Send frame via WebSocket
+            sendFrameViaWebSocket();
+        } else {
+            // Fallback to HTTP
+            recognizeFrame();
+        }
+    }
+    
+    // Schedule next frame
+    animationFrameId = requestAnimationFrame(requestAnimationLoop);
+}
+
+// ===================================================================
+// WEBSOCKET FUNCTIONS
+// ===================================================================
+
+// Connect to WebSocket server
+function connectWebSocket() {
+    if (ws && wsConnected) {
+        console.log('WebSocket already connected');
+        return;
+    }
+    
+    // Get WebSocket protocol (ws:// or wss://)
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${protocol}//${window.location.host}/ws/recognize`;
+    
+    console.log('Connecting to WebSocket:', wsUrl);
+    
+    try {
+        ws = new WebSocket(wsUrl);
+        
+        ws.onopen = function() {
+            console.log('WebSocket connected');
+            wsConnected = true;
+            wsReconnectAttempts = 0;
+            
+            // Send initial configuration
+            ws.send(JSON.stringify({
+                type: 'config',
+                session_id: sessionId,
+                section: selectedSection,
+                enable_hand_detection: enableHandDetection,
+                enable_tracking: enableTracking
+            }));
+            
+            // Update UI
+            updateConnectionStatus(true);
+        };
+        
+        ws.onmessage = function(event) {
+            try {
+                const data = JSON.parse(event.data);
+                handleWebSocketMessage(data);
+            } catch (error) {
+                console.error('Error parsing WebSocket message:', error);
+            }
+        };
+        
+        ws.onerror = function(error) {
+            console.error('WebSocket error:', error);
+            wsConnected = false;
+            updateConnectionStatus(false);
+        };
+        
+        ws.onclose = function() {
+            console.log('WebSocket disconnected');
+            wsConnected = false;
+            ws = null;
+            updateConnectionStatus(false);
+            
+            // Attempt to reconnect if camera is still active
+            if (cameraActive && autoRecognition && wsReconnectAttempts < wsMaxReconnectAttempts) {
+                wsReconnectAttempts++;
+                console.log(`Reconnecting WebSocket (attempt ${wsReconnectAttempts}/${wsMaxReconnectAttempts})...`);
+                setTimeout(connectWebSocket, wsReconnectDelay);
+            } else if (wsReconnectAttempts >= wsMaxReconnectAttempts) {
+                console.log('Max reconnection attempts reached, falling back to HTTP');
+                useWebSocket = false;
+            }
+        };
+        
+    } catch (error) {
+        console.error('Error creating WebSocket:', error);
+        wsConnected = false;
+        useWebSocket = false; // Fallback to HTTP
+    }
+}
+
+// Send frame via WebSocket
+function sendFrameViaWebSocket() {
+    if (!ws || !wsConnected || isProcessing) return;
+    
+    isProcessing = true;
+    
+    try {
+        // Capture frame
+        const canvas = document.createElement('canvas');
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        const ctx = canvas.getContext('2d');
+        
+        // Draw video frame to canvas (mirror it back to normal)
+        ctx.scale(-1, 1);
+        ctx.drawImage(video, 0, 0, -canvas.width, canvas.height);
+        
+        // Convert to base64 with lower quality for faster transfer
+        const imageData = canvas.toDataURL('image/jpeg', 0.6);
+        
+        // Send frame data
+        ws.send(JSON.stringify({
+            type: 'frame',
+            image: imageData,
+            timestamp: Date.now()
+        }));
+        
+        trackingStats.totalFrames++;
+        
+    } catch (error) {
+        console.error('Error sending frame via WebSocket:', error);
+        isProcessing = false;
+    }
+}
+
+// Handle WebSocket messages
+function handleWebSocketMessage(data) {
+    isProcessing = false;
+    
+    if (data.type === 'recognition_result') {
+        trackingStats.recognitionCalls++;
+        lastRecognitionTime = new Date();
+        lastRecognitionTimeEl.textContent = lastRecognitionTime.toLocaleTimeString();
+        
+        // Update session ID if returned
+        if (data.session_id && !sessionId) {
+            sessionId = data.session_id;
+            sessionIdEl.textContent = sessionId.substr(0, 12) + '...';
+        }
+        
+        // Create canvas for drawing
+        const canvas = document.createElement('canvas');
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        
+        updateRecognitionResults(data.faces || []);
+        drawRecognitionResults(data.faces || [], canvas);
+        
+        // Update optimization statistics
+        if (data.optimization_stats) {
+            const opt = data.optimization_stats;
+            trackingStats.optimizationRate = opt.optimization_rate || 0;
+            
+            const optRate = Math.round(opt.optimization_rate);
+            const savedCalls = opt.total_faces - opt.recognized_count;
+            
+            if (opt.total_faces > 0) {
+                searchSpeed.innerHTML = `
+                    <i class="fas fa-bolt me-1"></i>
+                    <i class="fas fa-wifi me-1"></i>
+                    WS Optimization: ${optRate}% (Saved ${savedCalls} calls)
+                `;
+                
+                recognitionCountEl.textContent = opt.recognized_count;
+                optimizationRateEl.textContent = `${optRate}%`;
+                
+                // Color code based on optimization rate
+                if (optRate > 80) {
+                    optimizationRateEl.className = 'optimization-badge';
+                } else if (optRate > 50) {
+                    optimizationRateEl.className = 'badge bg-warning';
+                } else {
+                    optimizationRateEl.className = 'badge bg-danger';
+                }
+            }
+        }
+        
+        // Update tracking stats
+        updateTrackingStats(data.faces || []);
+        
+        // Check for hand raise modal
+        if (data.faces && data.faces.length > 0) {
+            for (let face of data.faces) {
+                if (face.modal_info && face.modal_info.modal_active) {
+                    const modalInfo = face.modal_info;
+                    
+                    if (modalInfo.track_id !== currentModalTrackId && enableHandDetection) {
+                        console.log('Hand raise detected for track:', modalInfo.track_id);
+                        
+                        // Face image will be captured from video in showHandRaiseModal
+                        // via captureFaceImageFromVideo function
+                        showHandRaiseModal(modalInfo, null);
+                        break;
+                    }
+                }
+            }
+        }
+    } else if (data.type === 'error') {
+        console.error('WebSocket error:', data.message);
+    } else if (data.type === 'pong') {
+        // Handle ping/pong for connection keep-alive
+        console.log('WebSocket pong received');
+    }
+}
+
+// Update connection status indicator
+function updateConnectionStatus(connected) {
+    // Find or create status indicator
+    let statusIndicator = document.getElementById('wsConnectionStatus');
+    
+    if (!statusIndicator) {
+        statusIndicator = document.createElement('div');
+        statusIndicator.id = 'wsConnectionStatus';
+        statusIndicator.style.cssText = 'position: fixed; top: 10px; right: 10px; padding: 8px 16px; border-radius: 20px; font-size: 12px; z-index: 9999;';
+        document.body.appendChild(statusIndicator);
+    }
+    
+    if (connected) {
+        statusIndicator.innerHTML = '<i class="fas fa-wifi"></i> WebSocket Connected';
+        statusIndicator.className = 'badge bg-success';
+    } else if (useWebSocket) {
+        statusIndicator.innerHTML = '<i class="fas fa-exclamation-triangle"></i> WebSocket Disconnected';
+        statusIndicator.className = 'badge bg-danger';
+    } else {
+        statusIndicator.innerHTML = '<i class="fas fa-signal"></i> HTTP Mode';
+        statusIndicator.className = 'badge bg-warning';
+    }
+}
+
+// ===================================================================
+// END WEBSOCKET FUNCTIONS
+// ===================================================================
+
 
 // Reset recognition results
 function resetRecognitionResults() {

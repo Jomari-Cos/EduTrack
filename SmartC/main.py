@@ -1,4 +1,5 @@
 from flask import Flask, render_template, request, jsonify, redirect, url_for, Response, session, flash, send_from_directory
+from flask_sock import Sock
 import cv2
 from werkzeug.utils import secure_filename
 import os
@@ -39,6 +40,9 @@ from Sub_app.update_attendance import attendance_bp
 
 app = Flask(__name__)
 app.secret_key = os.getenv("SECRET_KEY", "fallback-secret-key-change-me")
+
+# Initialize WebSocket support
+sock = Sock(app)
 
 # Development Config - Auto-reload templates
 app.config["TEMPLATES_AUTO_RELOAD"] = True
@@ -2114,6 +2118,114 @@ def delete_section():
         result = face_system.delete_section(section_name)
     
     return jsonify(result)
+
+# ===================================================================
+# WEBSOCKET ENDPOINT FOR REAL-TIME STREAMING
+# ===================================================================
+
+@sock.route('/ws/recognize')
+def websocket_recognize(ws):
+    """WebSocket endpoint for real-time face recognition streaming"""
+    print("WebSocket client connected")
+    
+    # WebSocket session configuration
+    ws_config = {
+        'session_id': None,
+        'section': None,
+        'enable_hand_detection': True,
+        'enable_tracking': True
+    }
+    
+    try:
+        while True:
+            # Receive message from client
+            message = ws.receive()
+            
+            if not message:
+                continue
+                
+            try:
+                data = json.loads(message)
+                msg_type = data.get('type')
+                
+                # Handle configuration message
+                if msg_type == 'config':
+                    ws_config['session_id'] = data.get('session_id')
+                    ws_config['section'] = data.get('section')
+                    ws_config['enable_hand_detection'] = data.get('enable_hand_detection', True)
+                    ws_config['enable_tracking'] = data.get('enable_tracking', True)
+                    
+                    print(f"WebSocket configured: session={ws_config['session_id']}, section={ws_config['section']}")
+                    
+                    # Send acknowledgment
+                    ws.send(json.dumps({
+                        'type': 'config_ack',
+                        'message': 'Configuration received'
+                    }))
+                
+                # Handle frame data
+                elif msg_type == 'frame':
+                    image_data = data.get('image', '').split(',')[1]
+                    
+                    # Decode base64 image
+                    nparr = np.frombuffer(base64.b64decode(image_data), np.uint8)
+                    frame = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+                    
+                    if frame is None:
+                        ws.send(json.dumps({
+                            'type': 'error',
+                            'message': 'Failed to decode image'
+                        }))
+                        continue
+                    
+                    # Process frame with face recognition
+                    with system_lock:
+                        results, optimization_stats = face_system.recognize_faces_with_tracking(
+                            frame, 
+                            ws_config['section'],
+                            ws_config['session_id']
+                        )
+                        
+                        # Get hand landmarks if enabled
+                        hand_landmarks = []
+                        if ws_config['enable_hand_detection'] and face_system.hand_detection_enabled:
+                            hand_landmarks = face_system.hand_detector.detect_hands(frame)
+                    
+                    # Send results back to client
+                    ws.send(json.dumps({
+                        'type': 'recognition_result',
+                        'faces': results,
+                        'optimization_stats': optimization_stats,
+                        'hand_landmarks': hand_landmarks,
+                        'session_id': ws_config['session_id'],
+                        'timestamp': datetime.now().isoformat()
+                    }))
+                
+                # Handle ping message (keep-alive)
+                elif msg_type == 'ping':
+                    ws.send(json.dumps({'type': 'pong'}))
+                    
+            except json.JSONDecodeError as e:
+                print(f"JSON decode error: {e}")
+                ws.send(json.dumps({
+                    'type': 'error',
+                    'message': 'Invalid JSON format'
+                }))
+            except Exception as e:
+                print(f"Error processing WebSocket message: {e}")
+                ws.send(json.dumps({
+                    'type': 'error',
+                    'message': str(e)
+                }))
+                
+    except Exception as e:
+        print(f"WebSocket connection error: {e}")
+    finally:
+        print("WebSocket client disconnected")
+
+# ===================================================================
+# END WEBSOCKET ENDPOINT
+# ===================================================================
 
 @app.route('/api/check_session', methods=['GET'])
 def check_session():
