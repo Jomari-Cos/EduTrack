@@ -13,10 +13,10 @@
   <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined" rel="stylesheet">
 
   <!-- Main CSS -->
-  <link rel="stylesheet" href="{{ url_for('static', filename='Css/mainCss.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='Css/mainCss.css') }}?v=2.1">
   
   <!-- Virtual Keyboard CSS -->
-  <link rel="stylesheet" href="{{ url_for('static', filename='Css/virtual-keyboard.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='Css/virtual-keyboard.css') }}?v=2.1">
 </head>
 <body>
   <!-- Left Panel -->
@@ -103,7 +103,7 @@
         </button>
       </form>
 
-      <p href="#" id="forgot-password" class="forgot-password">Forgot Password?</p>
+      <a href="#" id="forgot-password" class="forgot-password">Forgot Password?</a>
 
       <div class="divider">
         <div class="divider-line"></div>
@@ -140,11 +140,129 @@
     </div>
   </div>
 
+  <!-- Forgot Password Modal -->
+  <div id="forgotPasswordModal" class="modal">
+    <div class="modal-content forgot-password-modal">
+      <span id="closeForgotPasswordModal" class="close-modal">&times;</span>
+      
+      <!-- Tab Selection -->
+      <div class="reset-tabs">
+        <button class="reset-tab active" data-tab="email">Email Reset</button>
+        <button class="reset-tab" data-tab="rfid">RFID Reset</button>
+      </div>
+
+      <!-- Email Reset Tab -->
+      <div id="emailResetTab" class="reset-tab-content active">
+        <div class="modal-header">
+          <span class="material-symbols-outlined" style="font-size: 48px; color: #1e40af;">mail</span>
+          <h2>Reset Password via Email</h2>
+          <p>Enter your Teacher ID or email to receive a password reset link</p>
+        </div>
+        
+        <form id="emailResetForm">
+          <div class="input-group">
+            <label for="reset-identifier">Teacher ID or Email</label>
+            <input 
+              type="text" 
+              id="reset-identifier" 
+              name="identifier" 
+              placeholder="Enter your Teacher ID or email"
+              required
+            />
+          </div>
+          
+          <div id="email-reset-message" class="reset-message"></div>
+          
+          <button type="submit" class="reset-submit-btn">
+            <span class="material-symbols-outlined">send</span>
+            Send Reset Link
+          </button>
+        </form>
+        
+        <div class="reset-info">
+          <span class="material-symbols-outlined">info</span>
+          <p>A password reset link will be sent to your registered email address.</p>
+        </div>
+      </div>
+
+      <!-- RFID Reset Tab -->
+      <div id="rfidResetTab" class="reset-tab-content">
+        <div class="modal-header">
+          <span class="material-symbols-outlined" style="font-size: 48px; color: #1e40af;">nfc</span>
+          <h2>Reset Password via RFID</h2>
+          <p>Use your RFID card to verify your identity</p>
+        </div>
+        
+        <form id="rfidResetForm">
+          <div class="input-group">
+            <label for="rfid-reset-code">RFID Card</label>
+            <input 
+              type="text" 
+              id="rfid-reset-code" 
+              placeholder="Tap to scan RFID"
+              readonly
+            />
+            <button type="button" id="rfid-scan-btn" class="rfid-scan-btn">
+              <span class="material-symbols-outlined">nfc</span>
+              Scan RFID Card
+            </button>
+          </div>
+          
+          <div id="rfid-scan-status" class="rfid-scan-status"></div>
+          
+          <div id="password-fields" class="password-fields" style="display: none;">
+            <div class="input-group">
+              <label for="rfid-new-password">New Password</label>
+              <div class="input-wrapper">
+                <input 
+                  type="password" 
+                  id="rfid-new-password" 
+                  placeholder="Enter new password"
+                  minlength="6"
+                />
+                <button type="button" class="password-toggle" data-target="rfid-new-password">
+                  <span class="material-symbols-outlined">visibility</span>
+                </button>
+              </div>
+            </div>
+            
+            <div class="input-group">
+              <label for="rfid-confirm-password">Confirm Password</label>
+              <div class="input-wrapper">
+                <input 
+                  type="password" 
+                  id="rfid-confirm-password" 
+                  placeholder="Confirm new password"
+                  minlength="6"
+                />
+                <button type="button" class="password-toggle" data-target="rfid-confirm-password">
+                  <span class="material-symbols-outlined">visibility</span>
+                </button>
+              </div>
+            </div>
+            
+            <div id="rfid-reset-message" class="reset-message"></div>
+            
+            <button type="submit" class="reset-submit-btn">
+              <span class="material-symbols-outlined">lock_reset</span>
+              Reset Password
+            </button>
+          </div>
+        </form>
+        
+        <div class="reset-info">
+          <span class="material-symbols-outlined">info</span>
+          <p>Your RFID card will verify your identity securely without requiring email access.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Main JS -->
-  <script src="{{ url_for('static', filename='js/mainJS.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/mainJS.js') }}?v=2.1"></script>
   
   <!-- Virtual Keyboard JS -->
-  <script src="{{ url_for('static', filename='js/virtual-keyboard.js') }}"></script>
-  <script src="{{ url_for('static', filename='js/full-screen.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/virtual-keyboard.js') }}?v=2.1"></script>
+  <script src="{{ url_for('static', filename='js/full-screen.js') }}?v=2.1"></script>
 </body>
 </html>
