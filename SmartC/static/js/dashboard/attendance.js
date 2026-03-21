@@ -35,8 +35,12 @@ function initAttendanceStatus() {
             if (statusLabel) statusLabel.textContent = e.target.value;
 
             const selected = document.getElementById("assignedClassSelect")?.value;
-            if (selected && typeof loadQuickStats === 'function') {
-                const [grade, section, subject] = selected.split("-").map((s) => s.trim());
+            const classSelect = document.getElementById("assignedClassSelect");
+            const selectedOption = classSelect?.options?.[classSelect.selectedIndex];
+            if (selected && selectedOption && typeof loadQuickStats === 'function') {
+                const grade = selectedOption.dataset.grade || "";
+                const section = selectedOption.dataset.section || "";
+                const subject = selectedOption.dataset.subject || "";
                 await loadQuickStats(grade, section, subject);
             }
         });
@@ -202,19 +206,16 @@ function setupAttendanceModal() {
         tableBody.innerHTML = "";
 
         const classSelect = document.getElementById("assignedClassSelect");
-        const selectedOption = classSelect?.value;
+        const selectedOption = classSelect?.options?.[classSelect.selectedIndex];
 
         let currentGrade = "";
         let currentSection = "";
         let currentSubject = "";
 
-        if (selectedOption) {
-            const parts = selectedOption.split("-").map(part => part.trim());
-            if (parts.length >= 3) {
-                currentGrade = parts[0];
-                currentSection = parts[1];
-                currentSubject = parts[2];
-            }
+        if (selectedOption && selectedOption.value) {
+            currentGrade = selectedOption.dataset.grade || "";
+            currentSection = selectedOption.dataset.section || "";
+            currentSubject = selectedOption.dataset.subject || "";
         }
 
         const today = new Date();
@@ -426,9 +427,17 @@ function isAttendanceMarkedToday(studentId) {
 function getCurrentClassInfo() {
     const classSelect = document.getElementById('assignedClassSelect');
     if (!classSelect || !classSelect.value) return null;
-    
-    const [grade, section, subject] = classSelect.value.split('-').map(s => s.trim());
-    return { grade, section, subject };
+
+    const selectedOption = classSelect.options[classSelect.selectedIndex];
+    if (!selectedOption) return null;
+
+    return {
+        college: selectedOption.dataset.college || "",
+        department: selectedOption.dataset.department || "",
+        grade: selectedOption.dataset.grade || "",
+        section: selectedOption.dataset.section || "",
+        subject: selectedOption.dataset.subject || "",
+    };
 }
 
 // Function to listen for face recognition attendance events

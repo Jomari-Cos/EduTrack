@@ -505,7 +505,7 @@
                                         <div class="input-group">
                                             <span class="input-group-text"><i class="fas fa-user"></i></span>
                                             <input type="text" class="form-control form-control-lg" 
-                                                   id="personName" placeholder="Enter person's full name" required>
+                                                  id="personName" placeholder="Enter person's full name" value="{{ prefill_name or '' }}" {% if lock_enrollment_target %}readonly{% endif %} required>
                                         </div>
                                     </div>
                                     
@@ -514,10 +514,10 @@
                                         <div class="input-group">
                                             <span class="input-group-text"><i class="fas fa-id-card"></i></span>
                                             <input type="text" class="form-control form-control-lg" 
-                                                   id="idNumber" placeholder="Enter unique ID (e.g., STU001)" required
+                                                  id="idNumber" placeholder="Enter unique ID (e.g., STU001)" value="{{ prefill_student_id or '' }}" {% if lock_enrollment_target %}readonly{% endif %} required
                                                    pattern="[A-Za-z0-9\-_]{3,20}" 
                                                    title="3-20 alphanumeric characters (dash and underscore allowed)">
-                                            <button class="btn btn-outline-primary" type="button" id="checkIdBtn">
+                                            <button class="btn btn-outline-primary" type="button" id="checkIdBtn" {% if lock_enrollment_target %}disabled{% endif %}>
                                                 <i class="fas fa-check"></i> Check
                                             </button>
                                         </div>
@@ -531,7 +531,7 @@
                                     <h5><i class="fas fa-users me-2"></i>Section Selection</h5>
                                     <div class="mb-3">
                                         <label for="sectionSelect" class="form-label">Select Section/Class *</label>
-                                        <select class="form-select form-select-lg" id="sectionSelect" required>
+                                        <select class="form-select form-select-lg" id="sectionSelect" {% if lock_enrollment_target %}disabled{% endif %} required>
                                             <option value="" selected disabled>Choose a section...</option>
                                             <!-- Options will be populated by JavaScript -->
                                         </select>
@@ -540,7 +540,7 @@
                                     
                                     <div class="mb-3">
                                         <div class="form-check">
-                                            <input class="form-check-input" type="checkbox" id="newSectionCheckbox">
+                                            <input class="form-check-input" type="checkbox" id="newSectionCheckbox" {% if lock_enrollment_target %}disabled{% endif %}>
                                             <label class="form-check-label" for="newSectionCheckbox">
                                                 Create new section
                                             </label>
@@ -550,7 +550,7 @@
                                     <div id="newSectionInput" style="display: none;">
                                         <div class="mb-3">
                                             <label for="newSectionName" class="form-label">New Section Name</label>
-                                            <input type="text" class="form-control" id="newSectionName" 
+                                              <input type="text" class="form-control" id="newSectionName" {% if lock_enrollment_target %}disabled{% endif %}
                                                    placeholder="Enter new section name (e.g., Apple, Banana)">
                                         </div>
                                     </div>
@@ -567,9 +567,9 @@
                                         <div class="input-group">
                                             <span class="input-group-text"><i class="fas fa-camera"></i></span>
                                             <input type="number" class="form-control form-control-lg" 
-                                                   id="samplesPerAngle" value="5" min="3" max="10">
+                                                   id="samplesPerAngle" value="15" min="15" max="50">
                                         </div>
-                                        <div class="form-text">More samples = better accuracy (3-10 recommended)</div>
+                                        <div class="form-text">Minimum is 15 per angle for better recognition quality</div>
                                     </div>
                                 </div>
                             </div>
@@ -690,7 +690,7 @@
                                     
                                     <div class="text-center mt-3">
                                         <div class="sample-counter">
-                                            <span id="angleSamples">0</span>/<span id="totalAngleSamples">5</span>
+                                            <span id="angleSamples">0</span>/<span id="totalAngleSamples">15</span>
                                         </div>
                                         <p class="text-muted">Samples collected for this angle</p>
                                     </div>
@@ -838,11 +838,18 @@
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/js/bootstrap.bundle.min.js"></script>
     <script>
+        const prefillConfig = {
+            name: {{ (prefill_name or '') | tojson }},
+            idNumber: {{ (prefill_student_id or '') | tojson }},
+            section: {{ (prefill_section or '') | tojson }},
+            lockTarget: {{ 'true' if lock_enrollment_target else 'false' }}
+        };
+
         let registrationSession = null;
         let currentAngle = 'front';
         let angleSamples = 0;
         let totalSamples = 0;
-        let samplesPerAngle = 5;
+        let samplesPerAngle = 15;
         let isProcessing = false;
         let currentStream = null;
         let currentSection = '';
@@ -890,6 +897,8 @@
         const leftArrow = document.getElementById('leftArrow');
         const rightArrow = document.getElementById('rightArrow');
         const idAvailability = document.getElementById('idAvailability');
+
+        const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
         
         // Load sections
         async function loadSections() {
@@ -913,6 +922,19 @@
                 newOption.value = "__new__";
                 newOption.textContent = "➕ Create New Section";
                 sectionSelect.appendChild(newOption);
+
+                // Apply teacher/admin prefill after section options are loaded.
+                if (prefillConfig.section) {
+                    sectionSelect.value = prefillConfig.section;
+                }
+                if (prefillConfig.lockTarget) {
+                    const newSectionInput = document.getElementById('newSectionInput');
+                    if (newSectionInput) {
+                        newSectionInput.style.display = 'none';
+                    }
+                }
+
+                updateStartButton();
             } catch (error) {
                 console.error('Error loading sections:', error);
             }
@@ -1121,8 +1143,8 @@
                 return;
             }
             
-            if (samplesPerAngle < 3 || samplesPerAngle > 10) {
-                alert('Please enter samples per angle between 3 and 10');
+            if (Number.isNaN(samplesPerAngle) || samplesPerAngle < 15 || samplesPerAngle > 50) {
+                alert('Please enter samples per angle between 15 and 50');
                 return;
             }
             
@@ -1220,100 +1242,132 @@
             }
         });
         
-        // Capture sample
+        async function captureSingleSample(silentFailure = false) {
+            const canvas = document.createElement('canvas');
+            const video = document.getElementById('video');
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+            const ctx = canvas.getContext('2d');
+
+            // Draw video frame to canvas (mirrored)
+            ctx.scale(-1, 1);
+            ctx.drawImage(video, 0, 0, -canvas.width, canvas.height);
+
+            const imageData = canvas.toDataURL('image/jpeg', 0.8);
+
+            const response = await fetch('/api/process_registration_frame', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ image: imageData })
+            });
+
+            const result = await response.json();
+
+            if (result.success) {
+                // Update counters
+                angleSamples = result.angle_samples;
+                totalSamples = result.samples_collected;
+
+                // Update progress bars
+                const anglePercent = (angleSamples / samplesPerAngle) * 100;
+                angleProgress.style.width = `${anglePercent}%`;
+                anglePercentEl.textContent = Math.round(anglePercent);
+
+                const totalPercent = (totalSamples / (samplesPerAngle * 3)) * 100;
+                totalProgress.style.width = `${totalPercent}%`;
+                totalPercentEl.textContent = Math.round(totalPercent);
+
+                // Update text
+                angleSamplesEl.textContent = angleSamples;
+                totalAngleSamplesEl.textContent = samplesPerAngle;
+
+                // Update sample counts
+                updateSampleCounts();
+
+                // Update instructions based on angle
+                updateInstructions();
+
+                // Draw bounding box on canvas
+                if (result.bbox) {
+                    drawBoundingBox(result.bbox, result.landmarks);
+
+                    // Show success message
+                    successMessage.textContent = `Sample ${angleSamples}/${samplesPerAngle} captured!`;
+                    successAlert.style.display = 'block';
+
+                    // Hide success message after 2 seconds
+                    setTimeout(() => {
+                        successAlert.style.display = 'none';
+                    }, 2000);
+                }
+
+                // Enable/disable buttons
+                if (result.angle_complete) {
+                    nextAngleBtn.disabled = false;
+                    captureBtn.disabled = true;
+                    captureBtn.innerHTML = '<i class="fas fa-check me-2"></i>Angle Complete';
+
+                    // Update status
+                    statusText.textContent = 'Angle complete - Ready for next angle';
+
+                    if (currentAngle === 'right') {
+                        finishBtn.disabled = false;
+                        nextAngleBtn.disabled = true;
+                        nextAngleBtn.textContent = 'All Angles Complete';
+                        statusText.textContent = 'All angles complete - Ready to finish';
+                    }
+                } else {
+                    captureBtn.innerHTML = `<i class="fas fa-camera me-2"></i>Auto Capturing (${angleSamples}/${samplesPerAngle})`;
+                    statusText.textContent = `Captured ${angleSamples}/${samplesPerAngle} for ${currentAngle} view`;
+                }
+
+                // Update face position indicator
+                updateFacePositionIndicator(result.bbox);
+            } else {
+                if (!silentFailure) {
+                    alert(result.message);
+                }
+                statusText.textContent = 'Waiting for face: ' + result.message;
+            }
+
+            return result;
+        }
+
+        // Capture sample (auto-captures full required samples for current angle)
         captureBtn.addEventListener('click', async () => {
             if (isProcessing) return;
             isProcessing = true;
-            
+
+            captureBtn.disabled = true;
+            captureBtn.innerHTML = `<i class="fas fa-spinner fa-spin me-2"></i>Auto Capturing (${angleSamples}/${samplesPerAngle})`;
+            statusText.textContent = `Auto-capturing ${samplesPerAngle} samples for ${currentAngle} view...`;
+
             try {
-                const canvas = document.createElement('canvas');
-                const video = document.getElementById('video');
-                canvas.width = video.videoWidth;
-                canvas.height = video.videoHeight;
-                const ctx = canvas.getContext('2d');
-                
-                // Draw video frame to canvas (mirrored)
-                ctx.scale(-1, 1);
-                ctx.drawImage(video, 0, 0, -canvas.width, canvas.height);
-                
-                const imageData = canvas.toDataURL('image/jpeg', 0.8);
-                
-                const response = await fetch('/api/process_registration_frame', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ image: imageData })
-                });
-                
-                const result = await response.json();
-                
-                if (result.success) {
-                    // Update counters
-                    angleSamples = result.angle_samples;
-                    totalSamples = result.samples_collected;
-                    
-                    // Update progress bars
-                    const anglePercent = (angleSamples / samplesPerAngle) * 100;
-                    angleProgress.style.width = `${anglePercent}%`;
-                    anglePercentEl.textContent = Math.round(anglePercent);
-                    
-                    const totalPercent = (totalSamples / (samplesPerAngle * 3)) * 100;
-                    totalProgress.style.width = `${totalPercent}%`;
-                    totalPercentEl.textContent = Math.round(totalPercent);
-                    
-                    // Update text
-                    angleSamplesEl.textContent = angleSamples;
-                    totalAngleSamplesEl.textContent = samplesPerAngle;
-                    
-                    // Update sample counts
-                    updateSampleCounts();
-                    
-                    // Update instructions based on angle
-                    updateInstructions();
-                    
-                    // Draw bounding box on canvas
-                    if (result.bbox) {
-                        drawBoundingBox(result.bbox, result.landmarks);
-                        
-                        // Show success message
-                        successMessage.textContent = `Sample ${angleSamples}/${samplesPerAngle} captured!`;
-                        successAlert.style.display = 'block';
-                        
-                        // Hide success message after 2 seconds
-                        setTimeout(() => {
-                            successAlert.style.display = 'none';
-                        }, 2000);
+                const maxAttempts = Math.max(samplesPerAngle * 12, 120);
+                let attempts = 0;
+
+                while (angleSamples < samplesPerAngle && attempts < maxAttempts) {
+                    attempts += 1;
+                    const result = await captureSingleSample(true);
+
+                    if (result && result.success && result.angle_complete) {
+                        break;
                     }
-                    
-                    // Enable/disable buttons
-                    if (result.angle_complete) {
-                        nextAngleBtn.disabled = false;
-                        captureBtn.disabled = true;
-                        captureBtn.innerHTML = '<i class="fas fa-check me-2"></i>Angle Complete';
-                        
-                        // Update status
-                        statusText.textContent = 'Angle complete - Ready for next angle';
-                        
-                        if (currentAngle === 'right') {
-                            finishBtn.disabled = false;
-                            nextAngleBtn.disabled = true;
-                            nextAngleBtn.textContent = 'All Angles Complete';
-                            statusText.textContent = 'All angles complete - Ready to finish';
-                        }
-                    } else {
-                        captureBtn.innerHTML = `<i class="fas fa-camera me-2"></i>Capture Sample (${angleSamples}/${samplesPerAngle})`;
-                        statusText.textContent = `Captured ${angleSamples}/${samplesPerAngle} for ${currentAngle} view`;
-                    }
-                    
-                    // Update face position indicator
-                    updateFacePositionIndicator(result.bbox);
-                } else {
-                    alert(result.message);
-                    statusText.textContent = 'Error: ' + result.message;
+
+                    await sleep(result && result.success ? 180 : 300);
+                }
+
+                if (angleSamples < samplesPerAngle) {
+                    captureBtn.disabled = false;
+                    captureBtn.innerHTML = `<i class="fas fa-camera me-2"></i>Continue Capture (${angleSamples}/${samplesPerAngle})`;
+                    statusText.textContent = `Captured ${angleSamples}/${samplesPerAngle}. Keep your face centered, then click Capture again.`;
                 }
             } catch (error) {
-                console.error('Error capturing sample:', error);
+                console.error('Error auto-capturing samples:', error);
                 alert('Failed to capture sample');
                 statusText.textContent = 'Error capturing sample';
+                captureBtn.disabled = false;
+                captureBtn.innerHTML = `<i class="fas fa-camera me-2"></i>Capture Sample (${angleSamples}/${samplesPerAngle})`;
             } finally {
                 isProcessing = false;
             }
@@ -1337,7 +1391,7 @@
                     updateAngleDisplay();
                     nextAngleBtn.disabled = true;
                     captureBtn.disabled = false;
-                    captureBtn.innerHTML = '<i class="fas fa-camera me-2"></i>Capture Sample';
+                    captureBtn.innerHTML = `<i class="fas fa-camera me-2"></i>Capture Sample (0/${samplesPerAngle})`;
                     angleProgress.style.width = '0%';
                     anglePercentEl.textContent = '0';
                     angleSamplesEl.textContent = '0';
@@ -1638,6 +1692,17 @@
         // Initialize
         document.addEventListener('DOMContentLoaded', () => {
             loadSections();
+
+            // Apply prefill values and lock behavior for teacher-driven enrollment.
+            if (prefillConfig.name) {
+                document.getElementById('personName').value = prefillConfig.name;
+            }
+            if (prefillConfig.idNumber) {
+                document.getElementById('idNumber').value = prefillConfig.idNumber;
+                // Trigger validation state for prefilled target student ID.
+                checkIdAvailability();
+            }
+
             // Add event listener for disclaimer checkbox
 const disclaimerCheckbox = document.getElementById('disclaimerCheckbox');
 if (disclaimerCheckbox) {

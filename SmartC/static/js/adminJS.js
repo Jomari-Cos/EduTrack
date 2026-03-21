@@ -14,6 +14,51 @@ let subjectsByGrade = {
   "11": ["Accounting", "Business Math", "English", "Science"],
   "12": ["Practical Research", "Entrepreneurship", "English", "Economics"]
 };
+let collegeHierarchy = {
+  campus_name: "Rizal Technological University - Pasig Campus",
+  colleges: []
+};
+
+const DEFAULT_ENGINEERING_HIERARCHY = {
+  campus_name: "Rizal Technological University - Pasig Campus",
+  colleges: [
+    {
+      name: "College of Engineering",
+      departments: [
+        { name: "Civil Engineering", years: [] },
+        { name: "Mechanical Engineering", years: [] },
+        { name: "Computer Engineering", years: [] },
+        { name: "Electrical Engineering", years: [] }
+      ]
+    }
+  ]
+};
+
+function formatAcademicLevelLabel(levelValue) {
+  const text = String(levelValue || "").trim();
+  if (!text) return "";
+  return /year/i.test(text) ? text : `Grade ${text}`;
+}
+
+function formatAssignedClassLabel(cls) {
+  if (!cls || typeof cls !== "object") return "";
+  const college = cls.college || cls.college_level || "";
+  const department = cls.department || cls.department_level || "";
+  const year = cls.grade || cls.class_Level || cls.gradeLevel || "";
+  const section = cls.section || cls.section_Level || cls.sectionLevel || "";
+  const subject = cls.subject || cls.subject_Level || cls.subjectLevel || "";
+
+  const path = [college, department, formatAcademicLevelLabel(year), section].filter(Boolean).join(" - ");
+  return [path, subject].filter(Boolean).join(" | ");
+}
+
+function formatStudentAcademicLabel(student) {
+  const college = String(student?.college || "College of Engineering").trim();
+  const department = String(student?.department || "").trim();
+  const grade = formatAcademicLevelLabel(student?.grade_level || "");
+  const section = String(student?.section || "").trim();
+  return [college, department, grade, section].filter(Boolean).join(" - ");
+}
 
 // Load system settings on page load
 async function loadSystemSettings() {
@@ -25,6 +70,7 @@ async function loadSystemSettings() {
       gradeLevels = data.settings.grade_levels || gradeLevels;
       sectionsByGrade = data.settings.sections_by_grade || sectionsByGrade;
       subjectsByGrade = data.settings.subjects_by_grade || subjectsByGrade;
+      collegeHierarchy = data.settings.college_hierarchy || collegeHierarchy;
       console.log("✅ System settings loaded:", data.settings);
       
       // Populate grade level dropdowns
@@ -40,7 +86,7 @@ async function loadSystemSettings() {
 
 // Populate all grade level dropdowns dynamically
 function populateGradeLevelDropdowns() {
-  const gradeSelects = document.querySelectorAll('#gradeLevel, #classLevel');
+  const gradeSelects = document.querySelectorAll('#gradeLevel');
   
   gradeSelects.forEach(select => {
     if (!select) return;
@@ -59,7 +105,7 @@ function populateGradeLevelDropdowns() {
       const defaultOption = document.createElement('option');
       defaultOption.disabled = true;
       defaultOption.selected = true;
-      defaultOption.textContent = 'Select grade';
+      defaultOption.textContent = 'Select level';
       select.appendChild(defaultOption);
     }
     
@@ -67,7 +113,7 @@ function populateGradeLevelDropdowns() {
     gradeLevels.forEach(grade => {
       const option = document.createElement('option');
       option.value = grade;
-      option.textContent = `Grade ${grade}`;
+      option.textContent = formatAcademicLevelLabel(grade);
       select.appendChild(option);
     });
     
@@ -96,6 +142,8 @@ document.addEventListener("DOMContentLoaded", async () => {
   const faceEnrollmentBtn = document.getElementById("faceEnrollmentBtn");
 
   const classLevel = document.getElementById("classLevel");
+  const collegeLevel = document.getElementById("collegeLevel");
+  const departmentLevel = document.getElementById("departmentLevel");
   const sectionLevel = document.getElementById("sectionLevel");
   const subjectLevel = document.getElementById("subjectLevel");
 
@@ -103,11 +151,32 @@ document.addEventListener("DOMContentLoaded", async () => {
   const classForm = document.getElementById("classForm");
   const teacherForm = document.getElementById("teacherForm");
   const assignedClassesList = document.getElementById("assignedClassesList");
+  const studentCollegeSelect = document.getElementById("studentCollege");
+  const studentDepartmentSelect = document.getElementById("studentDepartment");
+  const studentGradeSelect = document.getElementById("gradeLevel");
+  const studentSectionSelect = document.getElementById("section");
 
   const passwordInput = document.getElementById("teacherPassword");
   const confirmPasswordInput = document.getElementById("teacherConfirmPassword");
   const errorMsg = document.getElementById("passwordError");
+  const strengthFill = document.getElementById("teacherStrengthFill");
+  const strengthText = document.getElementById("teacherStrengthText");
   const submitBtn = teacherForm?.querySelector("button[type='submit']");
+
+  const teacherFirstNameInput = document.getElementById("teacherFirstName");
+  const teacherLastNameInput = document.getElementById("teacherLastName");
+  const teacherMiddleInitialInput = document.getElementById("teacherMiddleInitial");
+  const studentFirstNameInput = document.getElementById("studentFirstName");
+  const studentLastNameInput = document.getElementById("studentLastName");
+  const studentMiddleInitialInput = document.getElementById("studentMiddleInitial");
+  const teacherContactInput = document.getElementById("teacherContact");
+  const teacherEmailInput = teacherForm?.querySelector("input[name='teacher_email']");
+  const teacherDobInput = teacherForm?.querySelector("input[name='date_of_birth']");
+  const studentContactInput = document.getElementById("studentContact");
+  const studentEmailInput = document.querySelector("#studentsView input[name='student_email']");
+  const studentDobInput = studentForm?.querySelector("input[name='date_of_birth']");
+  const guardianNameInput = document.getElementById("guardianName");
+  const guardianContactInput = document.getElementById("guardianContact");
   
   // -----------------------------
   // Face Enrollment
@@ -159,7 +228,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     assignedClasses.forEach((cls, index) => {
       const li = document.createElement("li");
       li.className = "flex justify-between items-center";
-      li.textContent = `Grade ${cls.grade} - ${cls.section} | ${cls.subject}`;
+      const trail = [cls.college, cls.department, formatAcademicLevelLabel(cls.grade), cls.section].filter(Boolean).join(" • ");
+      li.textContent = `${trail} | ${cls.subject}`;
 
       const removeBtn = document.createElement("button");
       removeBtn.type = "button";
@@ -185,29 +255,88 @@ document.addEventListener("DOMContentLoaded", async () => {
     hiddenInput.value = JSON.stringify(assignedClasses);
   }
 
-  // -----------------------------
-  // Populate Sections + Subjects based on Grade
-  // -----------------------------
-  classLevel.addEventListener("change", () => {
-    const grade = classLevel.value;
+  function getSelectedCollege() {
+    return (collegeHierarchy.colleges || []).find((c) => c.name === collegeLevel.value);
+  }
 
-    // Update Sections
-    const sections = sectionsByGrade[grade] || [];
-    sectionLevel.innerHTML = `<option value="" disabled selected>Select section</option>`;
-    sections.forEach(sec => {
+  function getSelectedDepartment() {
+    const college = getSelectedCollege();
+    if (!college) return null;
+    return (college.departments || []).find((d) => d.name === departmentLevel.value);
+  }
+
+  function getSelectedYear() {
+    const department = getSelectedDepartment();
+    if (!department) return null;
+    return (department.years || []).find((y) => y.name === classLevel.value);
+  }
+
+  function resetSelect(select, placeholderText) {
+    if (!select) return;
+    select.innerHTML = `<option value="" disabled selected>${placeholderText}</option>`;
+  }
+
+  function populateCollegeSelect() {
+    if (!collegeLevel) return;
+    resetSelect(collegeLevel, "Select college");
+    (collegeHierarchy.colleges || []).forEach((college) => {
       const option = document.createElement("option");
-      option.value = sec;
-      option.textContent = sec;
+      option.value = college.name;
+      option.textContent = college.name;
+      collegeLevel.appendChild(option);
+    });
+
+    resetSelect(departmentLevel, "Select department");
+    resetSelect(classLevel, "Select year level");
+    resetSelect(sectionLevel, "Select section");
+    resetSelect(subjectLevel, "Select subject");
+  }
+
+  collegeLevel?.addEventListener("change", () => {
+    resetSelect(departmentLevel, "Select department");
+    resetSelect(classLevel, "Select year level");
+    resetSelect(sectionLevel, "Select section");
+    resetSelect(subjectLevel, "Select subject");
+
+    const college = getSelectedCollege();
+    (college?.departments || []).forEach((department) => {
+      const option = document.createElement("option");
+      option.value = department.name;
+      option.textContent = department.name;
+      departmentLevel.appendChild(option);
+    });
+  });
+
+  departmentLevel?.addEventListener("change", () => {
+    resetSelect(classLevel, "Select year level");
+    resetSelect(sectionLevel, "Select section");
+    resetSelect(subjectLevel, "Select subject");
+
+    const department = getSelectedDepartment();
+    (department?.years || []).forEach((year) => {
+      const option = document.createElement("option");
+      option.value = year.name;
+      option.textContent = year.name;
+      classLevel.appendChild(option);
+    });
+  });
+
+  classLevel?.addEventListener("change", () => {
+    resetSelect(sectionLevel, "Select section");
+    resetSelect(subjectLevel, "Select subject");
+
+    const year = getSelectedYear();
+    (year?.sections || []).forEach((section) => {
+      const option = document.createElement("option");
+      option.value = section;
+      option.textContent = section;
       sectionLevel.appendChild(option);
     });
 
-    // Update Subjects
-    const subjects = subjectsByGrade[grade] || [];
-    subjectLevel.innerHTML = `<option value="" disabled selected>Select subject</option>`;
-    subjects.forEach(subj => {
+    (year?.subjects || []).forEach((subject) => {
       const option = document.createElement("option");
-      option.value = subj;
-      option.textContent = subj;
+      option.value = subject;
+      option.textContent = subject;
       subjectLevel.appendChild(option);
     });
   });
@@ -216,6 +345,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   // Class Modal
   // -----------------------------
   window.openClassModal = () => {
+    populateCollegeSelect();
     classModal.classList.remove("hidden");
     classModal.classList.add("flex");
   };
@@ -337,16 +467,18 @@ setupRfidModal("rfidModal", "openRfidModal", "closeRfidModal", "rfidResult", "rf
   classForm?.addEventListener("submit", (e) => {
     e.preventDefault();
 
+    const college = collegeLevel?.value;
+    const department = departmentLevel?.value;
     const grade = classLevel.value;
     const section = sectionLevel.value;
     const subject = subjectLevel.value;
 
-    if (!grade || !section || !subject) {
-      alert("⚠️ Please select grade, section, and subject.");
+    if (!college || !department || !grade || !section || !subject) {
+      alert("⚠️ Please select college, department, year, section, and subject.");
       return;
     }
 
-    assignedClasses.push({ grade, section, subject });
+    assignedClasses.push({ college, department, grade, section, subject });
     renderAssignedClasses();
     closeClassModal();
     classForm.reset();
@@ -382,32 +514,109 @@ setupRfidModal("rfidModal", "openRfidModal", "closeRfidModal", "rfidResult", "rf
 
   // ✅ Call it once DOM is ready
   populateTeacherDropdown();
-  
-function setupGradeSectionDropdown(gradeSelectId, sectionSelectId) {
-  const gradeSelect = document.getElementById(gradeSelectId);
-  const sectionSelect = document.getElementById(sectionSelectId);
-  if (!gradeSelect || !sectionSelect) return;
 
-  gradeSelect.addEventListener("change", function () {
-    const grade = this.value;
-    const sections = sectionsByGrade[grade] || [];
-    sectionSelect.innerHTML = '<option value="" disabled selected>Select section</option>';
-
-    if (sections.length > 0) {
-      sectionSelect.disabled = false;
-      sections.forEach(sec => {
-        const option = document.createElement("option");
-        option.value = sec;
-        option.textContent = sec;
-        sectionSelect.appendChild(option);
-      });
-    } else {
-      sectionSelect.disabled = true;
+  function getEffectiveCollegeHierarchy() {
+    if (Array.isArray(collegeHierarchy?.colleges) && collegeHierarchy.colleges.length > 0) {
+      return collegeHierarchy;
     }
-  });
-}
+    return DEFAULT_ENGINEERING_HIERARCHY;
+  }
 
-setupGradeSectionDropdown("gradeLevel", "section");
+  function getStudentSelectedCollege() {
+    const hierarchy = getEffectiveCollegeHierarchy();
+    return (hierarchy.colleges || []).find((college) => college.name === studentCollegeSelect?.value) || null;
+  }
+
+  function getStudentSelectedDepartment() {
+    const selectedCollege = getStudentSelectedCollege();
+    if (!selectedCollege) return null;
+    return (selectedCollege.departments || []).find((department) => department.name === studentDepartmentSelect?.value) || null;
+  }
+
+  function resetStudentSelect(select, placeholder, disabled = true) {
+    if (!select) return;
+    select.innerHTML = `<option value="" disabled selected>${placeholder}</option>`;
+    select.disabled = disabled;
+  }
+
+  function populateStudentColleges() {
+    if (!studentCollegeSelect) return;
+    resetStudentSelect(studentCollegeSelect, "Select college", false);
+
+    const hierarchy = getEffectiveCollegeHierarchy();
+    (hierarchy.colleges || []).forEach((college) => {
+      const option = document.createElement("option");
+      option.value = college.name;
+      option.textContent = college.name;
+      studentCollegeSelect.appendChild(option);
+    });
+
+    if ([...studentCollegeSelect.options].some((opt) => opt.value === "College of Engineering")) {
+      studentCollegeSelect.value = "College of Engineering";
+    } else if (studentCollegeSelect.options.length > 1) {
+      studentCollegeSelect.selectedIndex = 1;
+    }
+    populateStudentDepartments();
+  }
+
+  function populateStudentDepartments() {
+    resetStudentSelect(studentDepartmentSelect, "Select department", false);
+    resetStudentSelect(studentGradeSelect, "Select grade", true);
+    resetStudentSelect(studentSectionSelect, "Select section", true);
+
+    const selectedCollege = getStudentSelectedCollege();
+    (selectedCollege?.departments || []).forEach((department) => {
+      const option = document.createElement("option");
+      option.value = department.name;
+      option.textContent = department.name;
+      studentDepartmentSelect.appendChild(option);
+    });
+
+    if (studentDepartmentSelect.options.length > 1) {
+      studentDepartmentSelect.disabled = false;
+    }
+  }
+
+  function populateStudentGrades() {
+    resetStudentSelect(studentGradeSelect, "Select grade", false);
+    resetStudentSelect(studentSectionSelect, "Select section", true);
+
+    const selectedDepartment = getStudentSelectedDepartment();
+    const yearLevels = (selectedDepartment?.years || []).map((year) => year.name).filter(Boolean);
+    const grades = yearLevels.length > 0 ? yearLevels : gradeLevels;
+
+    grades.forEach((grade) => {
+      const option = document.createElement("option");
+      option.value = grade;
+      option.textContent = formatAcademicLevelLabel(grade);
+      studentGradeSelect.appendChild(option);
+    });
+
+    studentGradeSelect.disabled = grades.length === 0;
+  }
+
+  function populateStudentSections() {
+    resetStudentSelect(studentSectionSelect, "Select section", false);
+
+    const selectedDepartment = getStudentSelectedDepartment();
+    const selectedGrade = studentGradeSelect?.value;
+    const selectedYear = (selectedDepartment?.years || []).find((year) => year.name === selectedGrade);
+    const sections = (selectedYear?.sections || sectionsByGrade[selectedGrade] || []).filter(Boolean);
+
+    sections.forEach((section) => {
+      const option = document.createElement("option");
+      option.value = section;
+      option.textContent = section;
+      studentSectionSelect.appendChild(option);
+    });
+
+    studentSectionSelect.disabled = sections.length === 0;
+  }
+
+  studentCollegeSelect?.addEventListener("change", populateStudentDepartments);
+  studentDepartmentSelect?.addEventListener("change", populateStudentGrades);
+  studentGradeSelect?.addEventListener("change", populateStudentSections);
+  populateStudentColleges();
 
   // -----------------------------
   // Toggle Teacher / Student section
@@ -429,15 +638,210 @@ setupGradeSectionDropdown("gradeLevel", "section");
   // -----------------------------
   // Password validation
   // -----------------------------
+  function sanitizeNameValue(value) {
+    return (value || "").replace(/[^A-Za-z\s'\-]/g, "");
+  }
+
+  function sanitizeMiddleInitial(value) {
+    return (value || "").replace(/[^A-Za-z]/g, "").toUpperCase().slice(0, 1);
+  }
+
+  function sanitizePhoneNumber(value) {
+    const digits = (value || "").replace(/\D/g, "");
+    if (!digits) return "09";
+
+    let normalized = digits;
+    if (normalized.startsWith("09")) {
+      return normalized.slice(0, 11);
+    }
+
+    if (normalized.startsWith("9")) {
+      normalized = `0${normalized}`;
+    } else if (normalized.startsWith("0")) {
+      normalized = `09${normalized.slice(1)}`;
+    } else {
+      normalized = `09${normalized}`;
+    }
+
+    return normalized.slice(0, 11);
+  }
+
+  function isValidName(value) {
+    return /^[A-Za-z][A-Za-z\s'\-]*$/.test((value || "").trim());
+  }
+
+  function isValidContact(value) {
+    return /^09\d{9}$/.test((value || "").trim());
+  }
+
+  function isValidEmail(value) {
+    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test((value || "").trim());
+  }
+
+  function toIsoDate(dateObj) {
+    return dateObj.toISOString().split("T")[0];
+  }
+
+  function getMaxBirthDate(minAge) {
+    const today = new Date();
+    return new Date(today.getFullYear() - minAge, today.getMonth(), today.getDate());
+  }
+
+  function isAtLeastAge(dateValue, minAge) {
+    if (!dateValue) return false;
+    const dob = new Date(`${dateValue}T00:00:00`);
+    if (Number.isNaN(dob.getTime())) return false;
+    const today = new Date();
+    let age = today.getFullYear() - dob.getFullYear();
+    const hasHadBirthday =
+      today.getMonth() > dob.getMonth() ||
+      (today.getMonth() === dob.getMonth() && today.getDate() >= dob.getDate());
+    if (!hasHadBirthday) age -= 1;
+    return age >= minAge;
+  }
+
+  if (teacherDobInput) {
+    teacherDobInput.max = toIsoDate(getMaxBirthDate(20));
+  }
+  if (studentDobInput) {
+    studentDobInput.max = toIsoDate(getMaxBirthDate(16));
+  }
+
+  function lockGeneratedIdInput(inputElement) {
+    if (!inputElement) return;
+    inputElement.readOnly = true;
+
+    const blockEdit = (event) => {
+      const allowedKeys = ["Tab", "Shift", "Control", "Alt", "Meta", "ArrowLeft", "ArrowRight", "Home", "End"];
+      if (allowedKeys.includes(event.key)) return;
+      if ((event.ctrlKey || event.metaKey) && ["c", "a"].includes((event.key || "").toLowerCase())) return;
+      event.preventDefault();
+    };
+
+    inputElement.addEventListener("keydown", blockEdit);
+    inputElement.addEventListener("paste", (event) => event.preventDefault());
+    inputElement.addEventListener("drop", (event) => event.preventDefault());
+    inputElement.addEventListener("beforeinput", (event) => {
+      if (event.inputType !== "insertFromPaste") {
+        event.preventDefault();
+      }
+    });
+  }
+
+  function bindNameRestriction(inputElement) {
+    if (!inputElement) return;
+    inputElement.addEventListener("input", () => {
+      inputElement.value = sanitizeNameValue(inputElement.value);
+    });
+  }
+
+  function bindMiddleInitialRestriction(inputElement) {
+    if (!inputElement) return;
+    inputElement.addEventListener("input", () => {
+      inputElement.value = sanitizeMiddleInitial(inputElement.value);
+    });
+  }
+
+  function bindContactRestriction(inputElement) {
+    if (!inputElement) return;
+    inputElement.value = sanitizePhoneNumber(inputElement.value);
+
+    inputElement.addEventListener("input", () => {
+      inputElement.value = sanitizePhoneNumber(inputElement.value);
+    });
+
+    inputElement.addEventListener("focus", () => {
+      inputElement.value = sanitizePhoneNumber(inputElement.value);
+      if (typeof inputElement.setSelectionRange === "function") {
+        const cursor = inputElement.value.length;
+        inputElement.setSelectionRange(cursor, cursor);
+      }
+    });
+
+    inputElement.addEventListener("keydown", (event) => {
+      const cursorStart = inputElement.selectionStart ?? 0;
+      if ((event.key === "Backspace" && cursorStart <= 2) || (event.key === "Delete" && cursorStart < 2)) {
+        event.preventDefault();
+      }
+    });
+
+    inputElement.addEventListener("paste", (event) => {
+      event.preventDefault();
+      const pasted = event.clipboardData?.getData("text") || "";
+      inputElement.value = sanitizePhoneNumber(pasted);
+    });
+  }
+
+  bindNameRestriction(teacherFirstNameInput);
+  bindNameRestriction(teacherLastNameInput);
+  bindNameRestriction(studentFirstNameInput);
+  bindNameRestriction(studentLastNameInput);
+  bindNameRestriction(guardianNameInput);
+  bindMiddleInitialRestriction(teacherMiddleInitialInput);
+  bindMiddleInitialRestriction(studentMiddleInitialInput);
+  bindContactRestriction(teacherContactInput);
+  bindContactRestriction(studentContactInput);
+  bindContactRestriction(guardianContactInput);
+
+  teacherForm?.addEventListener("reset", () => {
+    setTimeout(() => {
+      if (teacherContactInput) teacherContactInput.value = "09";
+    }, 0);
+  });
+
+  studentForm?.addEventListener("reset", () => {
+    setTimeout(() => {
+      if (studentContactInput) studentContactInput.value = "09";
+      if (guardianContactInput) guardianContactInput.value = "09";
+    }, 0);
+  });
+
+  lockGeneratedIdInput(document.getElementById("teacherIdInput"));
+  lockGeneratedIdInput(document.getElementById("studentIdInput"));
+
+  function updatePasswordStrength(password) {
+    if (!strengthFill || !strengthText) return;
+
+    if (!password) {
+      strengthFill.className = "strength-fill";
+      strengthText.textContent = "";
+      return;
+    }
+
+    let strength = 0;
+    if (password.length >= 6) strength++;
+    if (password.length >= 10) strength++;
+    if (/[a-z]/.test(password) && /[A-Z]/.test(password)) strength++;
+    if (/\d/.test(password)) strength++;
+    if (/[^a-zA-Z0-9]/.test(password)) strength++;
+
+    strengthFill.className = "strength-fill";
+    if (strength < 2) {
+      strengthFill.classList.add("strength-weak");
+      strengthText.textContent = "Weak password";
+    } else if (strength < 4) {
+      strengthFill.classList.add("strength-medium");
+      strengthText.textContent = "Medium strength";
+    } else {
+      strengthFill.classList.add("strength-strong");
+      strengthText.textContent = "Strong password";
+    }
+  }
+
   function checkPasswordsMatch() {
+    const hasMinLength = (passwordInput.value || "").length >= 6;
+
     if (!passwordInput.value || !confirmPasswordInput.value) {
       errorMsg.classList.add("hidden");
       submitBtn.disabled = true;
       submitBtn.classList.add("opacity-50", "cursor-not-allowed");
+      updatePasswordStrength(passwordInput.value || "");
       return;
     }
 
-    if (passwordInput.value !== confirmPasswordInput.value) {
+    updatePasswordStrength(passwordInput.value);
+
+    if (passwordInput.value !== confirmPasswordInput.value || !hasMinLength) {
       errorMsg.classList.remove("hidden");
       submitBtn.disabled = true;
       submitBtn.classList.add("opacity-50", "cursor-not-allowed");
@@ -452,6 +856,46 @@ setupGradeSectionDropdown("gradeLevel", "section");
   confirmPasswordInput?.addEventListener("input", checkPasswordsMatch);
 
   teacherForm?.addEventListener("submit", (event) => {
+    const teacherContact = sanitizePhoneNumber(teacherContactInput?.value || "");
+    const teacherEmail = (teacherEmailInput?.value || "").trim();
+    if (teacherContactInput) teacherContactInput.value = teacherContact;
+    if (teacherEmailInput) teacherEmailInput.value = teacherEmail;
+
+    if (!isValidName(teacherFirstNameInput?.value || "") || !isValidName(teacherLastNameInput?.value || "")) {
+      event.preventDefault();
+      alert("First name and last name must contain letters only.");
+      return;
+    }
+
+    if (teacherMiddleInitialInput && teacherMiddleInitialInput.value) {
+      teacherMiddleInitialInput.value = sanitizeMiddleInitial(teacherMiddleInitialInput.value);
+    }
+
+    if (!isValidContact(teacherContact)) {
+      event.preventDefault();
+      alert("Teacher contact number must start with 09 and have exactly 11 digits.");
+      return;
+    }
+
+    if (!isValidEmail(teacherEmail)) {
+      event.preventDefault();
+      alert("Please enter a valid teacher email address.");
+      return;
+    }
+
+    if (!isAtLeastAge(teacherDobInput?.value || "", 20)) {
+      event.preventDefault();
+      alert("Teacher must be at least 20 years old.");
+      return;
+    }
+
+    if ((passwordInput.value || "").length < 6) {
+      event.preventDefault();
+      errorMsg.classList.remove("hidden");
+      alert("Password must be at least 6 characters long.");
+      return;
+    }
+
     if (passwordInput.value !== confirmPasswordInput.value) {
       event.preventDefault();
       errorMsg.classList.remove("hidden");
@@ -736,7 +1180,7 @@ async function openEditModal(id) {
     // ✅ Convert assigned_classes into editable text
     document.getElementById("editClasses").value =
       t.assigned_classes?.map(
-        (cls) => `${cls.grade}, ${cls.section}, ${cls.subject}`
+        (cls) => `${cls.grade || ""}, ${cls.section || ""}, ${cls.subject || ""}`
       ).join("\n") || "";
 
     // Show modal
@@ -765,11 +1209,36 @@ editForm.addEventListener("submit", async (e) => {
   e.preventDefault();
   const id = document.getElementById("editTeacherId").value;
 
+  const editNameInput = document.getElementById("editName");
+  const editContactInput = document.getElementById("editContact");
+  const editEmailInput = document.getElementById("editEmail");
+  const cleanedName = sanitizeNameValue(editNameInput.value).trim();
+  const cleanedContact = sanitizePhoneNumber(editContactInput.value).trim();
+  const cleanedEmail = (editEmailInput?.value || "").trim();
+  editNameInput.value = cleanedName;
+  editContactInput.value = cleanedContact;
+  if (editEmailInput) editEmailInput.value = cleanedEmail;
+
+  if (!isValidName(cleanedName)) {
+    alert("Teacher name must contain letters only.");
+    return;
+  }
+
+  if (cleanedContact && !isValidContact(cleanedContact)) {
+    alert("Teacher contact number must start with 09 and have exactly 11 digits.");
+    return;
+  }
+
+  if (!isValidEmail(cleanedEmail)) {
+    alert("Please enter a valid teacher email address.");
+    return;
+  }
+
   const data = {
-    name: document.getElementById("editName").value.trim(),
-    email: document.getElementById("editEmail").value.trim(),
+    name: cleanedName,
+    email: cleanedEmail,
     gender: document.getElementById("editGender").value.trim(),
-    contact_info: document.getElementById("editContact").value.trim(),
+    contact_info: cleanedContact,
 
     // ✅ Convert textarea lines into JSON objects
     assigned_classes: document
@@ -966,13 +1435,13 @@ const acceptBtn = document.getElementById("acceptTerms");
 const declineBtn = document.getElementById("declineTerms");
 
 // Get the form element - Updated selector for new layout
-const studentForm = document.querySelector("#studentsView form");
+const studentForm = document.getElementById("addStudentForm") || document.querySelector("#studentsView form");
 
 // ================================
 // 🔹 GENERATE STUDENT ID
 // ================================
 const generateStudentIdBtn = document.getElementById("generateStudentIdBtn");
-const studentIdInput = document.querySelector("input[name='student_id']");
+const studentIdInput = document.getElementById("studentIdInput") || document.querySelector("input[name='student_id']");
 
 if (generateStudentIdBtn && studentIdInput) {
   generateStudentIdBtn.addEventListener("click", async () => {
@@ -1007,7 +1476,7 @@ if (generateStudentIdBtn && studentIdInput) {
 // 🔹 GENERATE TEACHER ID
 // ================================
 const generateTeacherIdBtn = document.getElementById("generateTeacherIdBtn");
-const teacherIdInput = document.querySelector("input[name='teacher_id']");
+const teacherIdInput = document.getElementById("teacherIdInput") || document.querySelector("input[name='teacher_id']");
 
 if (generateTeacherIdBtn && teacherIdInput) {
   generateTeacherIdBtn.addEventListener("click", async () => {
@@ -1038,56 +1507,130 @@ if (generateTeacherIdBtn && teacherIdInput) {
   });
 }
 
-// Show modal when clicking Add Student
-addStudentBtn.addEventListener("click", () => {
-  termsModal.classList.remove("hidden");
-  termsModal.classList.add("flex");
-});
+// Submit student directly from admin flow.
+// Face enrollment consent and processing are handled by teachers on their dashboard.
+if (studentForm) {
+  studentForm.addEventListener("submit", (event) => {
+    if (!validateStudentForm()) {
+      event.preventDefault();
+      return;
+    }
+
+    const nextActionInput = document.getElementById("nextAction");
+    if (nextActionInput && !nextActionInput.value) {
+      nextActionInput.value = "decline";
+    }
+  });
+}
 
 // Function to validate required fields
 function validateStudentForm() {
+  const sanitizeName = (value) => (value || "").replace(/[^A-Za-z\s'\-]/g, "");
+  const sanitizeMiddleInitialLocal = (value) => (value || "").replace(/[^A-Za-z]/g, "").toUpperCase().slice(0, 1);
+  const sanitizePhone = (value) => {
+    const digits = (value || "").replace(/\D/g, "");
+    if (!digits) return "09";
+    if (digits.startsWith("09")) return digits.slice(0, 11);
+    if (digits.startsWith("9")) return `0${digits}`.slice(0, 11);
+    if (digits.startsWith("0")) return `09${digits.slice(1)}`.slice(0, 11);
+    return `09${digits}`.slice(0, 11);
+  };
+  const isNameValid = (value) => /^[A-Za-z][A-Za-z\s'\-]*$/.test((value || "").trim());
+  const isPhoneValid = (value) => /^09\d{9}$/.test((value || "").trim());
+  const isEmailValid = (value) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test((value || "").trim());
+
   const studentSection = document.getElementById("studentsView");
-  const firstName = studentSection.querySelector("input[name='first_name']").value.trim();
-  const lastName = studentSection.querySelector("input[name='last_name']").value.trim();
-  const studentId = studentSection.querySelector("input[name='student_id']").value.trim();
+  const firstNameInput = studentSection.querySelector("input[name='first_name']");
+  const lastNameInput = studentSection.querySelector("input[name='last_name']");
+  const middleInitialInput = studentSection.querySelector("input[name='middle_initial']");
+  const studentIdInputLocal = studentSection.querySelector("input[name='student_id']");
+  const studentEmailInputLocal = studentSection.querySelector("input[name='student_email']");
+  const studentDobInputLocal = studentSection.querySelector("input[name='date_of_birth']");
+  const studentContactInputLocal = studentSection.querySelector("input[name='contact_info']");
+  const guardianContactInputLocal = studentSection.querySelector("input[name='guardian_contact']");
+
+  if (firstNameInput) firstNameInput.value = sanitizeName(firstNameInput.value);
+  if (lastNameInput) lastNameInput.value = sanitizeName(lastNameInput.value);
+  if (middleInitialInput) middleInitialInput.value = sanitizeMiddleInitialLocal(middleInitialInput.value);
+  if (studentContactInputLocal) studentContactInputLocal.value = sanitizePhone(studentContactInputLocal.value);
+  if (guardianContactInputLocal) guardianContactInputLocal.value = sanitizePhone(guardianContactInputLocal.value);
+
+  const firstName = firstNameInput?.value.trim() || "";
+  const lastName = lastNameInput?.value.trim() || "";
+  const studentId = studentIdInputLocal?.value.trim() || "";
+  const studentEmail = (studentEmailInputLocal?.value || "").trim();
+  const studentContact = studentContactInputLocal?.value.trim() || "";
+  const guardianContact = guardianContactInputLocal?.value.trim() || "";
+  const college = studentSection.querySelector("select[name='college']")?.value || "";
+  const department = studentSection.querySelector("select[name='department']")?.value || "";
   const gradeLevel = studentSection.querySelector("select[name='grade_level']").value;
   const section = studentSection.querySelector("select[name='section']").value;
 
-  if (!firstName || !lastName || !studentId || !gradeLevel || !section) {
-    alert("Please fill in all required fields including Grade Level and Section!");
+  if (!firstName || !lastName || !studentId || !college || !department || !gradeLevel || !section) {
+    alert("Please fill in all required fields including college, department, grade level, and section!");
     return false;
   }
+
+  if (!isNameValid(firstName) || !isNameValid(lastName)) {
+    alert("Student first name and last name must contain letters only.");
+    return false;
+  }
+
+  if (!isEmailValid(studentEmail)) {
+    alert("Please enter a valid student email address.");
+    return false;
+  }
+
+  if (!isAtLeastAge(studentDobInputLocal?.value || "", 16)) {
+    alert("Student must be at least 16 years old.");
+    return false;
+  }
+
+  if (!isPhoneValid(studentContact)) {
+    alert("Student contact number must start with 09 and have exactly 11 digits.");
+    return false;
+  }
+
+  if (!isPhoneValid(guardianContact)) {
+    alert("Guardian contact number must start with 09 and have exactly 11 digits.");
+    return false;
+  }
+
   return true;
 }
 
 // Accept Terms → set next_action to "accept" and submit
-acceptBtn.addEventListener("click", (e) => {
-  e.preventDefault();
+if (acceptBtn && studentForm) {
+  acceptBtn.addEventListener("click", (e) => {
+    e.preventDefault();
 
-  if (!validateStudentForm()) return;
+    if (!validateStudentForm()) return;
 
-  // Set hidden input to "accept"
-  document.getElementById("nextAction").value = "accept";
+    // Set hidden input to "accept"
+    document.getElementById("nextAction").value = "accept";
 
-  // Submit form
-  studentForm.submit();
-});
+    // Submit form
+    studentForm.submit();
+  });
+}
 
 // Decline → set next_action to "decline" and submit
-declineBtn.addEventListener("click", (e) => {
-  e.preventDefault();
+if (declineBtn && studentForm) {
+  declineBtn.addEventListener("click", (e) => {
+    e.preventDefault();
 
-  if (!validateStudentForm()) return;
+    if (!validateStudentForm()) return;
 
-  // Set hidden input to "decline"
-  document.getElementById("nextAction").value = "decline";
+    // Set hidden input to "decline"
+    document.getElementById("nextAction").value = "decline";
 
-  // Hide modal
-  termsModal.classList.add("hidden");
+    // Hide modal
+    if (termsModal) termsModal.classList.add("hidden");
 
-  // Submit form
-  studentForm.submit();
-});
+    // Submit form
+    studentForm.submit();
+  });
+}
 document.getElementById("face-list-btn").addEventListener("click", function () {
   // If using a blueprint with a prefix, include it here
   window.location.href = "/admin/face_list";
@@ -1252,15 +1795,10 @@ function displayTeachersPage() {
               ${cls}
             </span>`;
           } else if (typeof cls === 'object') {
-            // Check for the property names (could be 'grade' or 'class_Level', etc.)
-            const grade = cls.grade || cls.class_Level || cls.gradeLevel || '?';
-            const section = cls.section || cls.section_Level || cls.sectionLevel || '?';
-            const subject = cls.subject || cls.subject_Level || cls.subjectLevel || '?';
-            
-            // Only display if we have valid data
-            if (grade !== '?' && section !== '?' && subject !== '?') {
+            const label = formatAssignedClassLabel(cls);
+            if (label) {
               return `<span class="inline-block bg-purple-100 text-purple-800 text-xs px-2 py-1 rounded-full mr-1 mb-1 whitespace-nowrap">
-                Grade ${grade} - ${section} | ${subject}
+                ${label}
               </span>`;
             }
           }
@@ -1337,7 +1875,7 @@ function exportTeachersToCSV() {
     'Gender': t.gender || '',
     'Age': t.age || '',
     'Contact': t.contact_info || '',
-    'Classes': t.assigned_classes ? t.assigned_classes.map(c => `${c.grade}-${c.section} ${c.subject}`).join('; ') : ''
+    'Classes': t.assigned_classes ? t.assigned_classes.map(c => formatAssignedClassLabel(c)).filter(Boolean).join('; ') : ''
   }));
   
   if (data.length === 0) {
@@ -1484,10 +2022,31 @@ function updateStudentsStats(students) {
   document.getElementById('activeSectionsCount').textContent = sections;
 }
 
+async function refreshDashboardOverviewStats() {
+  try {
+    const response = await fetch('/admin/api/dashboard-stats');
+    if (!response.ok) return;
+
+    const data = await response.json();
+    const totalTeachers = document.getElementById('totalTeachers');
+    const totalStudents = document.getElementById('totalStudents');
+    const totalFaces = document.getElementById('totalFaces');
+    const totalClasses = document.getElementById('totalClasses');
+
+    if (totalTeachers) totalTeachers.textContent = data.total_teachers ?? '0';
+    if (totalStudents) totalStudents.textContent = data.total_students ?? '0';
+    if (totalFaces) totalFaces.textContent = data.total_faces ?? '0';
+    if (totalClasses) totalClasses.textContent = data.total_classes ?? '0';
+  } catch (error) {
+    console.error('Failed to refresh dashboard stats:', error);
+  }
+}
+
 // Apply filters and search
 function filterStudents() {
   const searchTerm = document.getElementById('studentSearch').value.toLowerCase();
   const gradeFilter = document.getElementById('filterStudentGrade').value;
+  const departmentFilter = document.getElementById('filterStudentDepartment').value;
   const sectionFilter = document.getElementById('Section_level').value;
   const genderFilter = document.getElementById('filterStudentGender').value;
   
@@ -1500,6 +2059,9 @@ function filterStudents() {
     
     // Grade filter
     const matchesGrade = !gradeFilter || student.grade_level === gradeFilter;
+
+    // Department filter
+    const matchesDepartment = !departmentFilter || (student.department || '') === departmentFilter;
     
     // Section filter  
     const matchesSection = !sectionFilter || student.section === sectionFilter;
@@ -1507,7 +2069,7 @@ function filterStudents() {
     // Gender filter
     const matchesGender = !genderFilter || student.gender === genderFilter;
     
-    return matchesSearch && matchesGrade && matchesSection && matchesGender;
+    return matchesSearch && matchesGrade && matchesDepartment && matchesSection && matchesGender;
   });
   
   currentStudentsPage = 1;
@@ -1581,7 +2143,7 @@ function displayStudentsPage() {
         </td>
         <td class="border p-2 font-semibold">${student.student_id}</td>
         <td class="border p-2">${student.name}</td>
-        <td class="border p-2">Grade ${student.grade_level} - ${student.section}</td>
+        <td class="border p-2">${formatStudentAcademicLabel(student)}</td>
         <td class="border p-2 hide-mobile">${student.email || 'N/A'}</td>
         <td class="border p-2 hide-mobile">${student.gender || 'N/A'}</td>
         <td class="border p-2 text-center">
@@ -1593,6 +2155,10 @@ function displayStudentsPage() {
             <button class="edit-student-btn bg-yellow-500 text-white px-2 py-1 rounded text-xs hover:bg-yellow-600"
                     data-id="${student.id}" title="Edit">
               <span class="material-symbols-outlined text-sm">edit</span>
+            </button>
+            <button class="delete-student-btn bg-red-500 text-white px-2 py-1 rounded text-xs hover:bg-red-600"
+                    data-id="${student.id}" title="Delete Student">
+              <span class="material-symbols-outlined text-sm">delete</span>
             </button>
           </div>
         </td>
@@ -1617,6 +2183,13 @@ function displayStudentsPage() {
       btn.addEventListener('click', (e) => {
         const studentId = e.currentTarget.dataset.id;
         editStudent(studentId);
+      });
+    });
+
+    document.querySelectorAll('.delete-student-btn').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        const studentId = e.currentTarget.dataset.id;
+        deleteStudent(studentId);
       });
     });
   }
@@ -1678,6 +2251,8 @@ function exportStudentsToCSV(selectedOnly = false) {
   const data = dataToExport.map(s => ({
     'Student ID': s.student_id,
     'Name': s.name,
+    'College': s.college || 'College of Engineering',
+    'Department': s.department || '',
     'Grade Level': s.grade_level,
     'Section': s.section,
     'Email': s.email || '',
@@ -1711,11 +2286,117 @@ function exportStudentsToCSV(selectedOnly = false) {
 function viewStudentDetails(studentId) {
   const student = allStudentsData.find(s => s.id == studentId);
   if (student) {
-    alert(`Student Details:\n\nID: ${student.student_id}\nName: ${student.name}\nGrade: ${student.grade_level}\nSection: ${student.section}\nEmail: ${student.email}\nGuardian: ${student.guardian_name}`);
+    alert(
+      `Student Details:\n\nID: ${student.student_id}\nName: ${student.name}\nCollege: ${student.college || 'College of Engineering'}\nDepartment: ${student.department || ''}\nGrade: ${student.grade_level}\nSection: ${student.section}\nEmail: ${student.email}\nGuardian: ${student.guardian_name}`
+    );
+  }
+}
+
+function showStudentDeleteConfirm(studentLabel) {
+  return new Promise((resolve) => {
+    const modal = document.getElementById('studentDeleteConfirmModal');
+    const message = document.getElementById('studentDeleteConfirmMessage');
+    const confirmBtn = document.getElementById('confirmStudentDeleteBtn');
+    const cancelBtn = document.getElementById('cancelStudentDeleteBtn');
+
+    if (!modal || !message || !confirmBtn || !cancelBtn) {
+      resolve(window.confirm(`Are you sure you want to archive student ${studentLabel}?`));
+      return;
+    }
+
+    message.textContent = `Are you sure you want to archive ${studentLabel}?`;
+    modal.style.zIndex = '10000';
+    modal.classList.remove('hidden');
+    modal.classList.add('flex');
+
+    const cleanup = (result) => {
+      modal.classList.add('hidden');
+      modal.classList.remove('flex');
+      confirmBtn.removeEventListener('click', onConfirm);
+      cancelBtn.removeEventListener('click', onCancel);
+      modal.removeEventListener('click', onBackdrop);
+      document.removeEventListener('keydown', onEscape);
+      resolve(result);
+    };
+
+    const onConfirm = () => cleanup(true);
+    const onCancel = () => cleanup(false);
+    const onBackdrop = (event) => {
+      if (event.target === modal) cleanup(false);
+    };
+    const onEscape = (event) => {
+      if (event.key === 'Escape') cleanup(false);
+    };
+
+    confirmBtn.addEventListener('click', onConfirm);
+    cancelBtn.addEventListener('click', onCancel);
+    modal.addEventListener('click', onBackdrop);
+    document.addEventListener('keydown', onEscape);
+  });
+}
+
+async function deleteStudent(studentId) {
+  const student = allStudentsData.find(s => String(s.id) === String(studentId));
+  const studentLabel = student ? `${student.name} (${student.student_id})` : `ID ${studentId}`;
+
+  const shouldDelete = await showStudentDeleteConfirm(studentLabel);
+  if (!shouldDelete) {
+    return;
+  }
+
+  try {
+    const res = await fetch(`/admin/api/student/${studentId}`, { method: 'DELETE' });
+    const payload = await res.json();
+
+    if (!res.ok || payload.success === false) {
+      alert(`Failed to archive student: ${payload.error || 'Unknown error'}`);
+      return;
+    }
+
+    allStudentsData = allStudentsData.filter(s => String(s.id) !== String(studentId));
+    filteredStudentsData = filteredStudentsData.filter(s => String(s.id) !== String(studentId));
+    selectedStudents.delete(Number(studentId));
+
+    const totalPages = Math.max(1, Math.ceil(filteredStudentsData.length / studentsPerPage));
+    if (currentStudentsPage > totalPages) {
+      currentStudentsPage = totalPages;
+    }
+
+    updateStudentsStats(filteredStudentsData);
+    updateBulkActionBar();
+    displayStudentsPage();
+    await refreshDashboardOverviewStats();
+    alert('Student archived successfully. Dashboard updated.');
+  } catch (error) {
+    console.error('Delete student error:', error);
+    alert('Failed to connect to server while archiving student.');
   }
 }
 
 // Edit student
+function populateEditStudentDepartments(collegeValue, selectedDepartment = '') {
+  const editCollege = document.getElementById('editStudentCollege');
+  const editDepartment = document.getElementById('editStudentDepartment');
+  if (!editCollege || !editDepartment) return;
+
+  const hierarchy = (Array.isArray(collegeHierarchy?.colleges) && collegeHierarchy.colleges.length > 0)
+    ? collegeHierarchy
+    : DEFAULT_ENGINEERING_HIERARCHY;
+
+  editDepartment.innerHTML = '<option value="">Select department</option>';
+  const selectedCollegeData = (hierarchy.colleges || []).find((college) => college.name === collegeValue);
+  (selectedCollegeData?.departments || []).forEach((department) => {
+    const option = document.createElement('option');
+    option.value = department.name;
+    option.textContent = department.name;
+    editDepartment.appendChild(option);
+  });
+
+  if (selectedDepartment) {
+    editDepartment.value = selectedDepartment;
+  }
+}
+
 function editStudent(studentId) {
   const student = allStudentsData.find(s => s.id == studentId);
   if (!student) {
@@ -1752,6 +2433,8 @@ function editStudent(studentId) {
   document.getElementById('editStudentStudentId').value = student.student_id || '';
   document.getElementById('editStudentEmail').value = student.email || '';
   document.getElementById('editStudentGender').value = student.gender || '';
+  document.getElementById('editStudentCollege').value = student.college || 'College of Engineering';
+  populateEditStudentDepartments(student.college || 'College of Engineering', student.department || '');
   document.getElementById('editStudentGradeLevel').value = student.grade_level || '';
   document.getElementById('editStudentSection').value = student.section || '';
   document.getElementById('editStudentContact').value = student.contact_info || '';
@@ -1774,6 +2457,74 @@ function closeEditStudentModal() {
 // Handle edit student form submission
 async function handleEditStudentSubmit(e) {
   e.preventDefault();
+
+  const sanitizeName = (value) => (value || "").replace(/[^A-Za-z\s'\-]/g, "").trim();
+  const sanitizeMiddleInitialLocal = (value) => (value || "").replace(/[^A-Za-z]/g, "").toUpperCase().slice(0, 1);
+  const sanitizePhone = (value) => {
+    const digits = (value || "").replace(/\D/g, "");
+    if (!digits) return "09";
+    if (digits.startsWith("09")) return digits.slice(0, 11).trim();
+    if (digits.startsWith("9")) return `0${digits}`.slice(0, 11).trim();
+    if (digits.startsWith("0")) return `09${digits.slice(1)}`.slice(0, 11).trim();
+    return `09${digits}`.slice(0, 11).trim();
+  };
+  const isNameValid = (value) => /^[A-Za-z][A-Za-z\s'\-]*$/.test((value || "").trim());
+  const isPhoneValid = (value) => /^09\d{9}$/.test((value || "").trim());
+  const isEmailValid = (value) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test((value || "").trim());
+
+  const firstNameInput = document.getElementById('editStudentFirstName');
+  const lastNameInput = document.getElementById('editStudentLastName');
+  const middleInitialInput = document.getElementById('editStudentMiddleInitial');
+  const studentIdInputLocal = document.getElementById('editStudentStudentId');
+  const contactInput = document.getElementById('editStudentContact');
+  const emailInput = document.getElementById('editStudentEmail');
+  const guardianNameInput = document.getElementById('editStudentGuardianName');
+  const guardianContactInputLocal = document.getElementById('editStudentGuardianContact');
+
+  if (firstNameInput) firstNameInput.value = sanitizeName(firstNameInput.value);
+  if (lastNameInput) lastNameInput.value = sanitizeName(lastNameInput.value);
+  if (middleInitialInput) middleInitialInput.value = sanitizeMiddleInitialLocal(middleInitialInput.value);
+  if (contactInput) contactInput.value = sanitizePhone(contactInput.value);
+  if (guardianNameInput) guardianNameInput.value = sanitizeName(guardianNameInput.value);
+  if (guardianContactInputLocal) guardianContactInputLocal.value = sanitizePhone(guardianContactInputLocal.value);
+  if (emailInput) emailInput.value = (emailInput.value || "").trim();
+
+  if (!isNameValid(firstNameInput?.value || "") || !isNameValid(lastNameInput?.value || "")) {
+    alert("Student first name and last name must contain letters only.");
+    return;
+  }
+
+  if (!isNameValid(guardianNameInput?.value || "")) {
+    alert("Guardian name must contain letters only.");
+    return;
+  }
+
+  if (!isEmailValid(emailInput?.value || "")) {
+    alert("Please enter a valid student email address.");
+    return;
+  }
+
+  if (!isPhoneValid(contactInput?.value || "")) {
+    alert("Student contact number must start with 09 and have exactly 11 digits.");
+    return;
+  }
+
+  if (!isPhoneValid(guardianContactInputLocal?.value || "")) {
+    alert("Guardian contact number must start with 09 and have exactly 11 digits.");
+    return;
+  }
+
+  if (!/^S\d{8}$/.test((studentIdInputLocal?.value || "").trim())) {
+    alert("Student ID must follow generated format (S + 8 digits).");
+    return;
+  }
+
+  const editCollegeValue = (document.getElementById('editStudentCollege')?.value || '').trim();
+  const editDepartmentValue = (document.getElementById('editStudentDepartment')?.value || '').trim();
+  if (!editCollegeValue || !editDepartmentValue) {
+    alert('Please select both college and department.');
+    return;
+  }
   
   const studentId = document.getElementById('editStudentId').value;
   const data = {
@@ -1783,6 +2534,8 @@ async function handleEditStudentSubmit(e) {
     student_id: document.getElementById('editStudentStudentId').value,
     email: document.getElementById('editStudentEmail').value,
     gender: document.getElementById('editStudentGender').value,
+    college: editCollegeValue,
+    department: editDepartmentValue,
     grade_level: document.getElementById('editStudentGradeLevel').value,
     section: document.getElementById('editStudentSection').value,
     contact_info: document.getElementById('editStudentContact').value,
@@ -1822,6 +2575,7 @@ function initStudentsModalListeners() {
   
   // Filters
   document.getElementById('filterStudentGrade')?.addEventListener('change', filterStudents);
+  document.getElementById('filterStudentDepartment')?.addEventListener('change', filterStudents);
   document.getElementById('Section_level')?.addEventListener('change', filterStudents);
   document.getElementById('filterStudentGender')?.addEventListener('change', filterStudents);
   
@@ -1829,6 +2583,7 @@ function initStudentsModalListeners() {
   document.getElementById('clearStudentFilters')?.addEventListener('click', () => {
     document.getElementById('studentSearch').value = '';
     document.getElementById('filterStudentGrade').value = '';
+    document.getElementById('filterStudentDepartment').value = '';
     document.getElementById('Section_level').value = '';
     document.getElementById('filterStudentGender').value = '';
     filterStudents();
@@ -1892,6 +2647,9 @@ function initStudentsModalListeners() {
   // Edit student modal event listeners
   document.getElementById('closeEditStudentModal')?.addEventListener('click', closeEditStudentModal);
   document.getElementById('cancelEditStudentBtn')?.addEventListener('click', closeEditStudentModal);
+  document.getElementById('editStudentCollege')?.addEventListener('change', (e) => {
+    populateEditStudentDepartments(e.target.value || 'College of Engineering');
+  });
   document.getElementById('editStudentForm')?.addEventListener('submit', handleEditStudentSubmit);
 }
 
@@ -1915,6 +2673,15 @@ if (originalViewStudentsBtn) {
       allStudentsData = students;
       filteredStudentsData = students;
       selectedStudents.clear();
+
+      const departments = [...new Set(students.map(s => s.department).filter(Boolean))].sort();
+      const departmentFilter = document.getElementById('filterStudentDepartment');
+      if (departmentFilter) {
+        departmentFilter.innerHTML = '<option value="">All Departments</option>';
+        departments.forEach(department => {
+          departmentFilter.innerHTML += `<option value="${department}">${department}</option>`;
+        });
+      }
       
       // Populate section filter
       const sections = [...new Set(students.map(s => s.section))].sort();

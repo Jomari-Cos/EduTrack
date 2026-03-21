@@ -4,7 +4,8 @@ const searchInput = document.getElementById("search");
 if (searchInput) {
   searchInput.addEventListener("input", () => {
     const query = searchInput.value.toLowerCase().trim();
-    const studentCards = document.querySelectorAll(".student-card");
+    const reportsPanelCards = document.querySelectorAll("#reports .student-card");
+    const studentCards = reportsPanelCards.length ? reportsPanelCards : document.querySelectorAll(".student-card");
 
     studentCards.forEach((card) => {
       // Get student name - check multiple possible selectors
@@ -28,9 +29,21 @@ if (searchInput) {
       const idElement = card.querySelector("p.text-xs") ||
                        card.querySelector(".student-id");
       const studentId = idElement ? idElement.textContent.toLowerCase() : "";
+
+      // Match academic scope fields too
+      const college = (card.dataset.college || "").toLowerCase();
+      const department = (card.dataset.department || "").toLowerCase();
+      const grade = (card.dataset.grade || "").toLowerCase();
+      const section = (card.dataset.section || "").toLowerCase();
       
-      // Show card if query matches name OR student ID
-      const shouldShow = name.includes(query) || studentId.includes(query);
+      // Show card if query matches name, id, or academic scope
+      const shouldShow =
+        name.includes(query) ||
+        studentId.includes(query) ||
+        college.includes(query) ||
+        department.includes(query) ||
+        grade.includes(query) ||
+        section.includes(query);
       
       // Toggle hidden class
       if (shouldShow) {

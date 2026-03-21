@@ -569,9 +569,9 @@
                                         <div class="input-group">
                                             <span class="input-group-text"><i class="fas fa-camera"></i></span>
                                             <input type="number" class="form-control form-control-lg" 
-                                                   id="samplesPerAngle" value="5" min="3" max="10">
+                                                   id="samplesPerAngle" value="15" min="15" max="50">
                                         </div>
-                                        <div class="form-text">More samples = better accuracy (3-10 recommended)</div>
+                                        <div class="form-text">Minimum is 15 per angle for better recognition quality</div>
                                     </div>
                                 </div>
                             </div>
@@ -692,7 +692,7 @@
                                     
                                     <div class="text-center mt-3">
                                         <div class="sample-counter">
-                                            <span id="angleSamples">0</span>/<span id="totalAngleSamples">5</span>
+                                            <span id="angleSamples">0</span>/<span id="totalAngleSamples">15</span>
                                         </div>
                                         <p class="text-muted">Samples collected for this angle</p>
                                     </div>
@@ -844,7 +844,7 @@
         let currentAngle = 'front';
         let angleSamples = 0;
         let totalSamples = 0;
-        let samplesPerAngle = 5;
+        let samplesPerAngle = 15;
         let isProcessing = false;
         let currentStream = null;
         let currentSection = '';
@@ -892,6 +892,8 @@
         const leftArrow = document.getElementById('leftArrow');
         const rightArrow = document.getElementById('rightArrow');
         const idAvailability = document.getElementById('idAvailability');
+
+        const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
         
         // Load sections
         async function loadSections() {
@@ -1123,8 +1125,8 @@
                 return;
             }
             
-            if (samplesPerAngle < 3 || samplesPerAngle > 10) {
-                alert('Please enter samples per angle between 3 and 10');
+            if (Number.isNaN(samplesPerAngle) || samplesPerAngle < 15 || samplesPerAngle > 50) {
+                alert('Please enter samples per angle between 15 and 50');
                 return;
             }
             
@@ -1222,100 +1224,132 @@
             }
         });
         
-        // Capture sample
+        async function captureSingleSample(silentFailure = false) {
+            const canvas = document.createElement('canvas');
+            const video = document.getElementById('video');
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+            const ctx = canvas.getContext('2d');
+
+            // Draw video frame to canvas (mirrored)
+            ctx.scale(-1, 1);
+            ctx.drawImage(video, 0, 0, -canvas.width, canvas.height);
+
+            const imageData = canvas.toDataURL('image/jpeg', 0.8);
+
+            const response = await fetch('/api/process_registration_frame', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ image: imageData })
+            });
+
+            const result = await response.json();
+
+            if (result.success) {
+                // Update counters
+                angleSamples = result.angle_samples;
+                totalSamples = result.samples_collected;
+
+                // Update progress bars
+                const anglePercent = (angleSamples / samplesPerAngle) * 100;
+                angleProgress.style.width = `${anglePercent}%`;
+                anglePercentEl.textContent = Math.round(anglePercent);
+
+                const totalPercent = (totalSamples / (samplesPerAngle * 3)) * 100;
+                totalProgress.style.width = `${totalPercent}%`;
+                totalPercentEl.textContent = Math.round(totalPercent);
+
+                // Update text
+                angleSamplesEl.textContent = angleSamples;
+                totalAngleSamplesEl.textContent = samplesPerAngle;
+
+                // Update sample counts
+                updateSampleCounts();
+
+                // Update instructions based on angle
+                updateInstructions();
+
+                // Draw bounding box on canvas
+                if (result.bbox) {
+                    drawBoundingBox(result.bbox, result.landmarks);
+
+                    // Show success message
+                    successMessage.textContent = `Sample ${angleSamples}/${samplesPerAngle} captured!`;
+                    successAlert.style.display = 'block';
+
+                    // Hide success message after 2 seconds
+                    setTimeout(() => {
+                        successAlert.style.display = 'none';
+                    }, 2000);
+                }
+
+                // Enable/disable buttons
+                if (result.angle_complete) {
+                    nextAngleBtn.disabled = false;
+                    captureBtn.disabled = true;
+                    captureBtn.innerHTML = '<i class="fas fa-check me-2"></i>Angle Complete';
+
+                    // Update status
+                    statusText.textContent = 'Angle complete - Ready for next angle';
+
+                    if (currentAngle === 'right') {
+                        finishBtn.disabled = false;
+                        nextAngleBtn.disabled = true;
+                        nextAngleBtn.textContent = 'All Angles Complete';
+                        statusText.textContent = 'All angles complete - Ready to finish';
+                    }
+                } else {
+                    captureBtn.innerHTML = `<i class="fas fa-camera me-2"></i>Auto Capturing (${angleSamples}/${samplesPerAngle})`;
+                    statusText.textContent = `Captured ${angleSamples}/${samplesPerAngle} for ${currentAngle} view`;
+                }
+
+                // Update face position indicator
+                updateFacePositionIndicator(result.bbox);
+            } else {
+                if (!silentFailure) {
+                    alert(result.message);
+                }
+                statusText.textContent = 'Waiting for face: ' + result.message;
+            }
+
+            return result;
+        }
+
+        // Capture sample (auto-captures full required samples for current angle)
         captureBtn.addEventListener('click', async () => {
             if (isProcessing) return;
             isProcessing = true;
-            
+
+            captureBtn.disabled = true;
+            captureBtn.innerHTML = `<i class="fas fa-spinner fa-spin me-2"></i>Auto Capturing (${angleSamples}/${samplesPerAngle})`;
+            statusText.textContent = `Auto-capturing ${samplesPerAngle} samples for ${currentAngle} view...`;
+
             try {
-                const canvas = document.createElement('canvas');
-                const video = document.getElementById('video');
-                canvas.width = video.videoWidth;
-                canvas.height = video.videoHeight;
-                const ctx = canvas.getContext('2d');
-                
-                // Draw video frame to canvas (mirrored)
-                ctx.scale(-1, 1);
-                ctx.drawImage(video, 0, 0, -canvas.width, canvas.height);
-                
-                const imageData = canvas.toDataURL('image/jpeg', 0.8);
-                
-                const response = await fetch('/api/process_registration_frame', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ image: imageData })
-                });
-                
-                const result = await response.json();
-                
-                if (result.success) {
-                    // Update counters
-                    angleSamples = result.angle_samples;
-                    totalSamples = result.samples_collected;
-                    
-                    // Update progress bars
-                    const anglePercent = (angleSamples / samplesPerAngle) * 100;
-                    angleProgress.style.width = `${anglePercent}%`;
-                    anglePercentEl.textContent = Math.round(anglePercent);
-                    
-                    const totalPercent = (totalSamples / (samplesPerAngle * 3)) * 100;
-                    totalProgress.style.width = `${totalPercent}%`;
-                    totalPercentEl.textContent = Math.round(totalPercent);
-                    
-                    // Update text
-                    angleSamplesEl.textContent = angleSamples;
-                    totalAngleSamplesEl.textContent = samplesPerAngle;
-                    
-                    // Update sample counts
-                    updateSampleCounts();
-                    
-                    // Update instructions based on angle
-                    updateInstructions();
-                    
-                    // Draw bounding box on canvas
-                    if (result.bbox) {
-                        drawBoundingBox(result.bbox, result.landmarks);
-                        
-                        // Show success message
-                        successMessage.textContent = `Sample ${angleSamples}/${samplesPerAngle} captured!`;
-                        successAlert.style.display = 'block';
-                        
-                        // Hide success message after 2 seconds
-                        setTimeout(() => {
-                            successAlert.style.display = 'none';
-                        }, 2000);
+                const maxAttempts = Math.max(samplesPerAngle * 12, 120);
+                let attempts = 0;
+
+                while (angleSamples < samplesPerAngle && attempts < maxAttempts) {
+                    attempts += 1;
+                    const result = await captureSingleSample(true);
+
+                    if (result && result.success && result.angle_complete) {
+                        break;
                     }
-                    
-                    // Enable/disable buttons
-                    if (result.angle_complete) {
-                        nextAngleBtn.disabled = false;
-                        captureBtn.disabled = true;
-                        captureBtn.innerHTML = '<i class="fas fa-check me-2"></i>Angle Complete';
-                        
-                        // Update status
-                        statusText.textContent = 'Angle complete - Ready for next angle';
-                        
-                        if (currentAngle === 'right') {
-                            finishBtn.disabled = false;
-                            nextAngleBtn.disabled = true;
-                            nextAngleBtn.textContent = 'All Angles Complete';
-                            statusText.textContent = 'All angles complete - Ready to finish';
-                        }
-                    } else {
-                        captureBtn.innerHTML = `<i class="fas fa-camera me-2"></i>Capture Sample (${angleSamples}/${samplesPerAngle})`;
-                        statusText.textContent = `Captured ${angleSamples}/${samplesPerAngle} for ${currentAngle} view`;
-                    }
-                    
-                    // Update face position indicator
-                    updateFacePositionIndicator(result.bbox);
-                } else {
-                    alert(result.message);
-                    statusText.textContent = 'Error: ' + result.message;
+
+                    await sleep(result && result.success ? 180 : 300);
+                }
+
+                if (angleSamples < samplesPerAngle) {
+                    captureBtn.disabled = false;
+                    captureBtn.innerHTML = `<i class="fas fa-camera me-2"></i>Continue Capture (${angleSamples}/${samplesPerAngle})`;
+                    statusText.textContent = `Captured ${angleSamples}/${samplesPerAngle}. Keep your face centered, then click Capture again.`;
                 }
             } catch (error) {
-                console.error('Error capturing sample:', error);
+                console.error('Error auto-capturing samples:', error);
                 alert('Failed to capture sample');
                 statusText.textContent = 'Error capturing sample';
+                captureBtn.disabled = false;
+                captureBtn.innerHTML = `<i class="fas fa-camera me-2"></i>Capture Sample (${angleSamples}/${samplesPerAngle})`;
             } finally {
                 isProcessing = false;
             }
@@ -1339,7 +1373,7 @@
                     updateAngleDisplay();
                     nextAngleBtn.disabled = true;
                     captureBtn.disabled = false;
-                    captureBtn.innerHTML = '<i class="fas fa-camera me-2"></i>Capture Sample';
+                    captureBtn.innerHTML = `<i class="fas fa-camera me-2"></i>Capture Sample (0/${samplesPerAngle})`;
                     angleProgress.style.width = '0%';
                     anglePercentEl.textContent = '0';
                     angleSamplesEl.textContent = '0';

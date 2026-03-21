@@ -1543,64 +1543,7 @@ function drawRecognitionResults(faces, originalCanvas = null) {
         ctx.fillText('DEBUG MODE', 20, 35);
     }
     
-    // Draw tracking info
-    ctx.font = 'bold 18px Arial';
-    const trackingText = enableTracking ? 'Face Tracking: ACTIVE' : 'Face Tracking: INACTIVE';
-    const trackingTextWidth = ctx.measureText(trackingText).width;
-    
-    ctx.fillStyle = enableTracking ? 'rgba(33, 150, 243, 0.8)' : 'rgba(158, 158, 158, 0.8)';
-    ctx.fillRect(overlay.width - trackingTextWidth - 30, 10, trackingTextWidth + 20, 40);
-    
-    ctx.fillStyle = 'white';
-    ctx.fillText(trackingText, overlay.width - trackingTextWidth - 20, 35);
-    
-    // Draw hand detection status
-    if (enableHandDetection) {
-        ctx.font = 'bold 16px Arial';
-        const handText = 'Hand Detection: ACTIVE';
-        const handTextWidth = ctx.measureText(handText).width;
-        
-        ctx.fillStyle = 'rgba(156, 39, 176, 0.8)';
-        ctx.fillRect(overlay.width - handTextWidth - 30, 60, handTextWidth + 20, 35);
-        
-        ctx.fillStyle = 'white';
-        ctx.fillText(handText, overlay.width - handTextWidth - 20, 82);
-    }
-    
-    // Draw section info
-    ctx.font = 'bold 16px Arial';
-    const sectionText = selectedSection ? `Section: ${selectedSection}` : 'All Sections';
-    const sectionTextWidth = ctx.measureText(sectionText).width;
-    
-    ctx.fillStyle = 'rgba(102, 126, 234, 0.8)';
-    ctx.fillRect(10, 60, sectionTextWidth + 20, 35);
-    
-    ctx.fillStyle = 'white';
-    ctx.fillText(sectionText, 20, 82);
-    
-    // Draw hand count if available
-    if (trackingStats.handCount > 0) {
-        ctx.font = 'bold 16px Arial';
-        const handCountText = `Hands: ${trackingStats.handCount}`;
-        const handCountWidth = ctx.measureText(handCountText).width;
-        
-        ctx.fillStyle = 'rgba(156, 39, 176, 0.8)';
-        ctx.fillRect(10, 105, handCountWidth + 20, 35);
-        
-        ctx.fillStyle = 'white';
-        ctx.fillText(handCountText, 20, 127);
-    }
-    
-    // Draw attendance status
-    ctx.font = 'bold 16px Arial';
-    const attendanceText = attendanceToggle ? 'Attendance: ON' : 'Attendance: OFF';
-    const attendanceWidth = ctx.measureText(attendanceText).width;
-    
-    ctx.fillStyle = attendanceToggle ? 'rgba(76, 175, 80, 0.8)' : 'rgba(158, 158, 158, 0.8)';
-    ctx.fillRect(overlay.width - attendanceWidth - 30, 105, attendanceWidth + 20, 35);
-    
-    ctx.fillStyle = 'white';
-    ctx.fillText(attendanceText, overlay.width - attendanceWidth - 20, 127);
+    // Status banners for tracking/hand/attendance/section are intentionally hidden.
     
     // Draw marked attendance count
     if (attendanceToggle && markedAttendance.size > 0) {
