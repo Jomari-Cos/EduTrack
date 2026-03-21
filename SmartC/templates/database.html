@@ -37,7 +37,9 @@
         <h2 class="mt-3 font-semibold text-lg">{{ student.name }}</h2>
         <p class="text-sm text-gray-500">ID: {{ student.student_id }}</p>
         <p class="text-sm text-gray-500">{{ student.email }}</p>
-        <p class="text-sm text-gray-500">Class: {{ student.section or "Not Assigned" }}</p>
+        <p class="text-sm text-gray-500">{{ student.college or "College of Engineering" }}</p>
+        <p class="text-sm text-gray-500">{{ student.department or "Department Not Assigned" }}</p>
+        <p class="text-sm text-gray-500">Level: {{ student.grade_level }} - {{ student.section or "Not Assigned" }}</p>
       </div>
       {% else %}
       <p class="col-span-full text-center text-gray-500">⚠ No students found.</p>

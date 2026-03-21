@@ -167,10 +167,21 @@ class FaceTracker:
     
     def _update_track(self, track_id, detection):
         track = self.tracks[track_id]
-        
-        alpha = 0.3
+
         old_bbox = track['bbox']
         new_bbox = detection['bbox']
+
+        old_cx = (old_bbox[0] + old_bbox[2]) * 0.5
+        old_cy = (old_bbox[1] + old_bbox[3]) * 0.5
+        new_cx = (new_bbox[0] + new_bbox[2]) * 0.5
+        new_cy = (new_bbox[1] + new_bbox[3]) * 0.5
+
+        movement = np.hypot(new_cx - old_cx, new_cy - old_cy)
+        old_diag = max(1.0, np.hypot(old_bbox[2] - old_bbox[0], old_bbox[3] - old_bbox[1]))
+        motion_ratio = min(1.0, movement / (old_diag * 0.30))
+        alpha = 0.28 + (0.62 * (motion_ratio ** 0.85))
+        if motion_ratio > 0.78:
+            alpha = max(alpha, 0.93)
         
         smoothed_bbox = [
             old_bbox[0] * (1 - alpha) + new_bbox[0] * alpha,
@@ -249,9 +260,9 @@ class HandDetection:
         self.mp_hands = mp.solutions.hands
         self.hands = self.mp_hands.Hands(
             static_image_mode=False,
-            max_num_hands=2,
-            min_detection_confidence=0.5,  # Lower for better detection
-            min_tracking_confidence=0.5
+            max_num_hands=8,
+            min_detection_confidence=0.35,
+            min_tracking_confidence=0.35
         )
         
     def detect_hands(self, frame):
@@ -269,34 +280,49 @@ class HandDetection:
                     landmarks.append((x, y))
                 hand_landmarks.append(landmarks)
         else:
-            print("[DEBUG] No hands detected")
+            pass
         
         return hand_landmarks
     
     def is_open_palm_simple(self, hand_landmarks):
-        """For testing - always return True"""
-       
-        return True
-        
+        """Lightweight raised/open-hand check tuned for classroom distances."""
         # Get key landmarks
         landmarks = hand_landmarks
+        if len(landmarks) < 21:
+            return False
+
         wrist = landmarks[0]
         thumb_tip = landmarks[4]
         index_tip = landmarks[8]
+        index_pip = landmarks[6]
         middle_tip = landmarks[12]
+        middle_pip = landmarks[10]
         ring_tip = landmarks[16]
+        ring_pip = landmarks[14]
         pinky_tip = landmarks[20]
+        pinky_pip = landmarks[18]
         
-        # Check if fingertips are above wrist (raised hand)
+        # Fingertips should generally be above wrist for raised hand pose.
         fingertips = [thumb_tip, index_tip, middle_tip, ring_tip, pinky_tip]
         raised_count = sum(1 for tip in fingertips if tip[1] < wrist[1])
+
+        # Finger extension check helps avoid fists being interpreted as open palms.
+        extended_fingers = 0
+        if index_tip[1] < index_pip[1]:
+            extended_fingers += 1
+        if middle_tip[1] < middle_pip[1]:
+            extended_fingers += 1
+        if ring_tip[1] < ring_pip[1]:
+            extended_fingers += 1
+        if pinky_tip[1] < pinky_pip[1]:
+            extended_fingers += 1
         
         # Check if hand is open (fingers spread)
         finger_tips_x = [tip[0] for tip in fingertips]
         x_spread = max(finger_tips_x) - min(finger_tips_x)
         
-        # Simple open palm detection
-        is_open = raised_count >= 3 and x_spread > 50  # Minimum spread
+        # Keep this tolerant for noisy classroom frames.
+        is_open = raised_count >= 3 and extended_fingers >= 2 and x_spread > 35
         
         
         return is_open
@@ -327,18 +353,46 @@ class HandDetection:
         return True, (wrist_x, wrist_y), is_open
 
 class FaceRecognitionSystem:
-    def __init__(self, model_name='buffalo_l', db_path='face_database.pkl'):
+    def __init__(self, model_name='buffalo_l', db_path='face_database.pkl', fast_mode=False, detection_interval=3, detection_resize=320, verbose=False):
+        self.verbose = bool(verbose)
         print("=" * 50)
         print("INITIALIZING FACE RECOGNITION SYSTEM - REVISED TRACKING")
         print("=" * 50)
         
         try:
             self.app = FaceAnalysis(name=model_name, providers=['CPUExecutionProvider'])
-            self.app.prepare(ctx_id=-1, det_size=(640, 640))  # Use CPU
-            print("[INIT] Face detection model loaded successfully")
+            self.detector_size_candidates = [(1280, 1280), (960, 960), (640, 640)]
+            self.active_detector_size = None
+            self._prepare_detector_with_fallback()
+            print(f"[INIT] Face detection model loaded successfully (det_size={self.active_detector_size})")
         except Exception as e:
             print(f"[ERROR] Failed to load face model: {e}")
             raise
+
+        # Keep stream display quality high while AI gets a stable input size.
+        # Lower default side improves real-time responsiveness in crowded scenes.
+        self.ai_input_max_side_default = 960
+        self.ai_input_max_side_by_camera = {
+            'camera1': 960,
+            'camera2': 960,
+            'single': 960
+        }
+
+        # Fast detection mode: use MediaPipe face detector for quick bbox-only detection
+        self.fast_mode = bool(fast_mode)
+        self.detection_interval = int(detection_interval)  # run heavy embedding extraction every N frames
+        self.detection_resize = int(detection_resize)  # width to resize short side for faster detection
+        self._frame_counter_for_fast = 0
+        self._mp_face_detector = None
+        if self.fast_mode:
+            try:
+                self._mp_face_detector = mp.solutions.face_detection.FaceDetection(
+                    model_selection=1, min_detection_confidence=0.4
+                )
+                print("[INIT] MediaPipe fast face detector initialized")
+            except Exception as e:
+                print(f"[WARN] Could not initialize MediaPipe fast detector: {e}")
+                self.fast_mode = False
         
         self.db_path = db_path
         self.face_database = {
@@ -347,8 +401,11 @@ class FaceRecognitionSystem:
             'id_map': {}
         }
         
-        self.recognition_threshold = 0.3  # Lower threshold for testing
+        self.recognition_threshold = 0.39
+        self.recognition_margin_threshold = 0.035
         self.registration_threshold = 0.7
+        self.unknown_retry_interval_frames = 3
+        self.max_new_recognitions_per_frame = 6
         
         self.recognition_cache = {}
         self.cache_timeout = 10.0
@@ -369,12 +426,58 @@ class FaceRecognitionSystem:
         
         self.hand_raise_state = {}
         self.personal_zones = {}
+        self.modal_close_times = {}
         
         self.load_database()
         self.active_registrations = {}
         
         print("[INIT] System ready! Improved tracking active.")
         print("=" * 50)
+
+    def _log(self, message):
+        if self.verbose:
+            print(message)
+
+    def _prepare_detector_with_fallback(self):
+        last_error = None
+        for det_size in self.detector_size_candidates:
+            try:
+                self.app.prepare(ctx_id=-1, det_size=det_size)
+                self.active_detector_size = det_size
+                return
+            except Exception as e:
+                last_error = e
+                print(f"[WARN] Failed detector size {det_size}: {e}")
+        raise RuntimeError(f"Failed to prepare InsightFace detector for all sizes: {last_error}")
+
+    def _build_ai_input_frame(self, frame, camera_slot='single', ai_input_max_side=None):
+        if frame is None:
+            return None, 1.0, 1.0
+
+        h, w = frame.shape[:2]
+        target_max_side = ai_input_max_side
+        if target_max_side is None:
+            target_max_side = self.ai_input_max_side_by_camera.get(camera_slot, self.ai_input_max_side_default)
+
+        try:
+            target_max_side = int(target_max_side)
+        except Exception:
+            target_max_side = self.ai_input_max_side_default
+
+        if target_max_side <= 0:
+            target_max_side = self.ai_input_max_side_default
+
+        max_side = max(h, w)
+        if max_side <= target_max_side:
+            return frame, 1.0, 1.0
+
+        scale = target_max_side / float(max_side)
+        new_w = max(1, int(round(w * scale)))
+        new_h = max(1, int(round(h * scale)))
+        resized = cv2.resize(frame, (new_w, new_h), interpolation=cv2.INTER_AREA)
+        scale_x = w / float(new_w)
+        scale_y = h / float(new_h)
+        return resized, scale_x, scale_y
     
     def load_database(self):
         if os.path.exists(self.db_path):
@@ -442,27 +545,102 @@ class FaceRecognitionSystem:
             })
         return sections
     
-    def detect_faces(self, frame):
-        print(f"[FACE DETECT] Processing frame {frame.shape}")
-        rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+    def detect_faces(self, frame, camera_slot='single', ai_input_max_side=None):
+        """Detect faces. In fast_mode this uses MediaPipe for quick bbox detection and defers
+        embedding extraction until needed (throttled by detection_interval)."""
+        self._frame_counter_for_fast += 1
+        h, w = frame.shape[:2]
+
+        if self.fast_mode and self._mp_face_detector is not None:
+            # Resize for faster detection while keeping aspect
+            scale = max(1, min(w / self.detection_resize, h / self.detection_resize))
+            small_w = int(w / scale)
+            small_h = int(h / scale)
+            small = cv2.resize(frame, (small_w, small_h))
+            rgb_small = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
+
+            mp_results = self._mp_face_detector.process(rgb_small)
+            results = []
+            if mp_results.detections:
+                for det in mp_results.detections:
+                    # MediaPipe gives relative bbox
+                    bboxC = det.location_data.relative_bounding_box
+                    x1 = int(bboxC.xmin * small_w)
+                    y1 = int(bboxC.ymin * small_h)
+                    bw = int(bboxC.width * small_w)
+                    bh = int(bboxC.height * small_h)
+
+                    # Scale back to original frame
+                    x1o = int(x1 * scale)
+                    y1o = int(y1 * scale)
+                    x2o = int((x1 + bw) * scale)
+                    y2o = int((y1 + bh) * scale)
+
+                    # clamp
+                    x1o, y1o = max(0, x1o), max(0, y1o)
+                    x2o, y2o = min(w - 1, x2o), min(h - 1, y2o)
+
+                    score = None
+                    try:
+                        score = float(det.score[0])
+                    except Exception:
+                        score = 0.0
+
+                    # Do not compute embedding here; do lazy extraction when recognition needed
+                    results.append({
+                        'bbox': np.array([x1o, y1o, x2o, y2o]),
+                        'landmarks': None,
+                        'embedding': None,
+                        'det_score': score
+                    })
+
+            self._log(f"[FACE DETECT - FAST] Found {len(results)} face(s)")
+            return results
+
+        # Fallback: full insightface detection + embeddings with AI-only downscale.
+        ai_frame, scale_x, scale_y = self._build_ai_input_frame(
+            frame,
+            camera_slot=camera_slot,
+            ai_input_max_side=ai_input_max_side
+        )
+        self._log(f"[FACE DETECT] Processing frame {frame.shape} -> AI input {ai_frame.shape} (slot={camera_slot})")
+        rgb_frame = cv2.cvtColor(ai_frame, cv2.COLOR_BGR2RGB)
         faces = self.app.get(rgb_frame)
-        
+
         results = []
         for face in faces:
-            bbox = face.bbox.astype(int)
+            bbox_small = face.bbox.astype(int)
+            x1, y1, x2, y2 = bbox_small
+            bbox = np.array([
+                int(round(x1 * scale_x)),
+                int(round(y1 * scale_y)),
+                int(round(x2 * scale_x)),
+                int(round(y2 * scale_y))
+            ])
+
+            # Clamp to original frame bounds.
+            bbox[0] = max(0, min(w - 1, bbox[0]))
+            bbox[1] = max(0, min(h - 1, bbox[1]))
+            bbox[2] = max(0, min(w - 1, bbox[2]))
+            bbox[3] = max(0, min(h - 1, bbox[3]))
+
             landmarks = face.kps
+            if landmarks is not None:
+                landmarks = np.array(landmarks, dtype=np.float32)
+                landmarks[:, 0] *= scale_x
+                landmarks[:, 1] *= scale_y
             embedding = face.normed_embedding
             detection_score = face.det_score
-            
-            if detection_score > 0.3:  # Lower threshold
+
+            if detection_score > 0.45:
                 results.append({
                     'bbox': bbox,
                     'landmarks': landmarks,
                     'embedding': embedding,
                     'det_score': detection_score
                 })
-        
-        print(f"[FACE DETECT] Found {len(results)} face(s)")
+
+        self._log(f"[FACE DETECT] Found {len(results)} face(s)")
         return results
     
     def _calculate_personal_zone(self, face_bbox, frame_shape):
@@ -485,132 +663,365 @@ class FaceRecognitionSystem:
         zone_left = max(0, face_x1 - face_width * width_multiplier)
         zone_right = min(frame_w, face_x2 + face_width * width_multiplier)
         
-        print(f"[ZONE] Face: {face_bbox}, Distance: {distance_factor:.2f}x, Zone: [{zone_left}, {zone_top}, {zone_right}, {zone_bottom}]")
+        self._log(f"[ZONE] Face: {face_bbox}, Distance: {distance_factor:.2f}x, Zone: [{zone_left}, {zone_top}, {zone_right}, {zone_bottom}]")
         return [int(zone_left), int(zone_top), int(zone_right), int(zone_bottom)]
     
-    def detect_hands_and_check_modal(self, frame, faces, session_id):
-        """SIMPLIFIED WORKING VERSION - Triggers modal when hand detected"""
-        print("\n" + "="*50)
-        print(f"[MODAL CHECK] Session: {session_id}, Faces: {len(faces)}")
-        print("="*50)
-        
+    def detect_hands_and_check_modal(self, frame, faces, session_id, camera_slot='single', modal_session_id=None, frame_ts=None):
+        """Camera-aware first-raiser arbitration across a shared modal session."""
         if not self.hand_detection_enabled or not session_id:
             return None
-        
-        # Detect hands
-        print("[MODAL] Detecting hands...")
-        hand_landmarks = self.hand_detector.detect_hands(frame)
-        
-        if not hand_landmarks:
-            print("[MODAL] No hands detected")
+
+        effective_modal_session = modal_session_id or session_id
+        wall_now = time.time()
+        try:
+            event_ts = float(frame_ts) if frame_ts is not None else wall_now
+        except (TypeError, ValueError):
+            event_ts = wall_now
+
+        # If modal was just closed, apply a short suppression window to avoid immediate retrigger.
+        last_close = self.modal_close_times.get(effective_modal_session)
+        if last_close and (wall_now - last_close) < 1.0:
             return None
-        
-        print(f"[MODAL] {len(hand_landmarks)} hand(s) detected")
-        
-        # For each face
-        for face_idx, face in enumerate(faces):
-            # Get track_id from face
-            track_id = face.get('track_id')
-            if not track_id:
-                # Create a simple track_id based on face position
-                bbox = face.get('bbox', [0, 0, 100, 100])
-                track_id = f"track_{bbox[0]}_{bbox[1]}_{face_idx}"
-                print(f"[MODAL] Created track_id: {track_id} for face {face_idx}")
-            
-            print(f"[MODAL] Checking face {face_idx}: track_id={track_id}, name={face.get('name')}")
-            
-            # Calculate personal zone
-            face_bbox = face.get('bbox', [0, 0, 100, 100])
-            personal_zone = self._calculate_personal_zone(face_bbox, frame.shape)
-            
-            # Check each hand
-            for hand_idx, hand in enumerate(hand_landmarks):
-                print(f"[MODAL] Checking hand {hand_idx}")
-                
-                # SIMPLIFIED CHECK: Is wrist in zone?
-                if len(hand) > 0:
+
+        # If a modal is already active for this shared session, keep returning it.
+        active_modal = self.active_modals.get(effective_modal_session)
+        if active_modal:
+            active_copy = dict(active_modal)
+            active_copy['modal_active'] = True
+            return active_copy
+
+        state = self.hand_raise_state.setdefault(effective_modal_session, {'seen': {}, 'active': {}})
+        seen = state.setdefault('seen', {})
+        active = state.setdefault('active', {})
+
+        hand_landmarks = self.hand_detector.detect_hands(frame)
+        seen_this_frame = set()
+
+        if hand_landmarks:
+            for face_idx, face in enumerate(faces):
+                track_id = face.get('track_id')
+                if not track_id:
+                    bbox = face.get('bbox', [0, 0, 100, 100])
+                    track_id = f"track_{bbox[0]}_{bbox[1]}_{face_idx}"
+
+                face_bbox = face.get('bbox', [0, 0, 100, 100])
+                personal_zone = self._calculate_personal_zone(face_bbox, frame.shape)
+
+                for hand_idx, hand in enumerate(hand_landmarks):
+                    if len(hand) == 0:
+                        continue
+
                     wrist = hand[0]
                     wrist_x, wrist_y = wrist
-                    
                     zone_left, zone_top, zone_right, zone_bottom = personal_zone
-                    
-                    is_in_zone = (wrist_x >= zone_left and wrist_x <= zone_right and
-                                wrist_y >= zone_top and wrist_y <= zone_bottom)
-                    
-                    if is_in_zone:
-                        print(f"[MODAL] ✓ Hand {hand_idx} is in zone!")
-                        
-                        # SIMPLIFIED: Always say it's an open palm for testing
-                        print(f"[MODAL] ✓ Assuming open palm (for testing)")
-                        
-                        # Determine hand side
-                        face_center_x = (face_bbox[0] + face_bbox[2]) / 2
-                        hand_side = 'right' if wrist_x > face_center_x else 'left'
-                        
-                        # Create modal info
-                        modal_info = {
-                            'modal_active': True,
-                            'track_id': track_id,
-                            'person_name': face.get('name', 'Test Person'),
-                            'person_id_number': face.get('id_number', 'TEST001'),
-                            'section': face.get('section', 'Testing'),
-                            'confidence': face.get('confidence', 0.95),
-                            'timestamp': time.time(),
-                            'hand_side': hand_side,
-                            'hand_position': 'open_palm',
-                            'zone_coordinates': personal_zone,
-                            'face_bbox': face_bbox,
-                            'hand_index': hand_idx,
-                            'debug_info': {
-                                'detection': 'SIMPLIFIED_TEST',
-                                'hand_count': len(hand_landmarks),
-                                'time': datetime.now().strftime("%H:%M:%S")
-                            }
-                        }
-                        
-                        print(f"[MODAL] ✓✓✓ TRIGGERING MODAL!")
-                        print(f"[MODAL] For person: {face.get('name')}")
-                        
-                        return modal_info
-        
-        print("[MODAL] No modal triggered")
-        return None
+                    in_zone = (
+                        wrist_x >= zone_left and wrist_x <= zone_right and
+                        wrist_y >= zone_top and wrist_y <= zone_bottom
+                    )
+
+                    if not in_zone:
+                        continue
+
+                    # Keep the existing permissive palm behavior for compatibility.
+                    if not self.hand_detector.is_open_palm_simple(hand):
+                        continue
+
+                    modal_key = f"{camera_slot}:{track_id}"
+                    prev_first_seen = seen.get(modal_key)
+                    if prev_first_seen is None or event_ts < prev_first_seen:
+                        seen[modal_key] = event_ts
+
+                    first_raised_at = seen[modal_key]
+                    prev_meta = active.get(modal_key, {})
+                    prev_first_raised = prev_meta.get('first_raised_at')
+                    if prev_first_raised is not None:
+                        first_raised_at = min(float(prev_first_raised), float(first_raised_at))
+
+                    face_center_x = (face_bbox[0] + face_bbox[2]) / 2
+                    hand_side = 'right' if wrist_x > face_center_x else 'left'
+
+                    active[modal_key] = {
+                        'modal_active': True,
+                        'track_id': track_id,
+                        'modal_key': modal_key,
+                        'camera_slot': camera_slot,
+                        'modal_session_id': effective_modal_session,
+                        'person_name': face.get('name', 'Unknown'),
+                        'person_id_number': face.get('id_number', 'N/A'),
+                        'section': face.get('section', 'Unknown'),
+                        'confidence': face.get('confidence', 0.0),
+                        'timestamp': wall_now,
+                        'frame_ts': event_ts,
+                        'first_seen_ts': first_raised_at,
+                        'first_raised_at': first_raised_at,
+                        'hand_side': hand_side,
+                        'hand_position': 'open_palm',
+                        'zone_coordinates': personal_zone,
+                        'face_bbox': face_bbox,
+                        'hand_index': hand_idx,
+                        'last_seen_wall': wall_now
+                    }
+                    seen_this_frame.add(modal_key)
+
+        # Expire stale active raisers that have not been seen recently.
+        stale_after_s = 2.5
+        stale_keys = []
+        for key, info in active.items():
+            last_seen_wall = float(info.get('last_seen_wall', 0.0) or 0.0)
+            if key not in seen_this_frame and (wall_now - last_seen_wall) > stale_after_s:
+                stale_keys.append(key)
+
+        for key in stale_keys:
+            active.pop(key, None)
+
+        if not active:
+            return None
+
+        def _camera_rank(slot):
+            slot_normalized = str(slot or '').lower()
+            if slot_normalized in ('camera1', 'camera_a', 'a', 'cam1'):
+                return 0
+            if slot_normalized in ('camera2', 'camera_b', 'b', 'cam2'):
+                return 1
+            return 2
+
+        candidates = list(active.values())
+        candidates.sort(
+            key=lambda item: (
+                float(item.get('first_raised_at') or item.get('first_seen_ts') or item.get('frame_ts') or item.get('timestamp') or 0.0),
+                _camera_rank(item.get('camera_slot')),
+                str(item.get('track_id') or ''),
+                str(item.get('modal_key') or '')
+            )
+        )
+
+        winner = dict(candidates[0])
+        winner['modal_active'] = True
+        active[winner['modal_key']] = winner
+        self.active_modals[effective_modal_session] = winner
+        return dict(winner)
     
     def close_modal(self, session_id, track_id):
-        if (session_id in self.active_modals and 
+        if (session_id in self.active_modals and
             self.active_modals[session_id].get('track_id') == track_id):
             del self.active_modals[session_id]
+            self.hand_raise_state.pop(session_id, None)
+            self.modal_close_times[session_id] = time.time()
             return {'success': True, 'message': 'Modal closed'}
         return {'success': False, 'message': 'No active modal found for this track'}
+
+    def _extract_embedding_from_crop(self, frame, bbox, pad_ratio=0.22):
+        """Extract a face embedding from a padded bbox crop with robust fallbacks."""
+        if frame is None or bbox is None:
+            return None
+
+        try:
+            if isinstance(bbox, np.ndarray):
+                x1, y1, x2, y2 = bbox.astype(int)
+            else:
+                x1, y1, x2, y2 = map(int, bbox)
+        except Exception:
+            return None
+
+        h, w = frame.shape[:2]
+        bw = max(1, x2 - x1)
+        bh = max(1, y2 - y1)
+        pad_x = int(round(bw * float(pad_ratio)))
+        pad_y = int(round(bh * float(pad_ratio)))
+
+        x1 = max(0, x1 - pad_x)
+        y1 = max(0, y1 - pad_y)
+        x2 = min(w - 1, x2 + pad_x)
+        y2 = min(h - 1, y2 + pad_y)
+
+        if x2 - x1 <= 12 or y2 - y1 <= 12:
+            return None
+
+        crop_bgr = frame[y1:y2, x1:x2]
+        if crop_bgr is None or crop_bgr.size == 0:
+            return None
+
+        candidate_inputs = []
+        try:
+            candidate_inputs.append(cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2RGB))
+        except Exception:
+            pass
+        candidate_inputs.append(crop_bgr)
+
+        best_emb = None
+        best_score = -1.0
+        for img in candidate_inputs:
+            try:
+                dets = self.app.get(img)
+            except Exception:
+                dets = None
+
+            if not dets:
+                continue
+
+            for det in dets:
+                emb = getattr(det, 'normed_embedding', None)
+                if emb is None:
+                    continue
+                score = float(getattr(det, 'det_score', 0.0) or 0.0)
+                if score > best_score:
+                    best_score = score
+                    best_emb = emb
+
+        return best_emb
+
+    def _extract_embedding_from_full_frame_near_bbox(self, frame, target_bbox, camera_slot='single', ai_input_max_side=None):
+        """Fallback embedding extraction from the full frame; picks detection nearest to target bbox."""
+        if frame is None or target_bbox is None:
+            return None
+
+        try:
+            if isinstance(target_bbox, np.ndarray):
+                tx1, ty1, tx2, ty2 = target_bbox.astype(float)
+            else:
+                tx1, ty1, tx2, ty2 = [float(v) for v in target_bbox]
+        except Exception:
+            return None
+
+        tcx = (tx1 + tx2) * 0.5
+        tcy = (ty1 + ty2) * 0.5
+
+        ai_frame, scale_x, scale_y = self._build_ai_input_frame(
+            frame,
+            camera_slot=camera_slot,
+            ai_input_max_side=ai_input_max_side
+        )
+        if ai_frame is None:
+            return None
+
+        try:
+            rgb_frame = cv2.cvtColor(ai_frame, cv2.COLOR_BGR2RGB)
+            dets = self.app.get(rgb_frame)
+        except Exception:
+            return None
+
+        if not dets:
+            return None
+
+        best_emb = None
+        best_score = float('inf')
+        for det in dets:
+            emb = getattr(det, 'normed_embedding', None)
+            bbox_small = getattr(det, 'bbox', None)
+            if emb is None or bbox_small is None:
+                continue
+
+            try:
+                x1, y1, x2, y2 = np.array(bbox_small, dtype=np.float32)
+                cx = ((x1 + x2) * 0.5) * scale_x
+                cy = ((y1 + y2) * 0.5) * scale_y
+                distance = float(np.hypot(cx - tcx, cy - tcy))
+            except Exception:
+                continue
+
+            if distance < best_score:
+                best_score = distance
+                best_emb = emb
+
+        return best_emb
     
-    def recognize_faces_with_tracking(self, frame, section_name=None, session_id=None):
-        print(f"\n[RECOGNITION] Starting recognition, session: {session_id}")
+    def recognize_faces_with_tracking(self, frame, section_name=None, session_id=None, camera_slot='single', modal_session_id=None, frame_ts=None, ai_input_max_side=None):
+        self._log(f"\n[RECOGNITION] Starting recognition, session: {session_id}")
         
         # Ensure we have a session_id for tracking
         if not session_id:
             session_id = f"session_{int(time.time())}_{hash(frame.tobytes()) % 10000}"
-            print(f"[TRACKING] Generated session_id: {session_id}")
+            self._log(f"[TRACKING] Generated session_id: {session_id}")
         
         if session_id not in self.session_tracking:
             self.session_tracking[session_id] = {
-                'tracker': FaceTracker(max_disappeared=30, iou_threshold=0.4, max_distance=0.5),
+                'tracker': FaceTracker(max_disappeared=90, iou_threshold=0.4, max_distance=0.5),
                 'last_cleanup': time.time(),
                 'recognized_tracks': {},
+                'unknown_tracks': {},
                 'frame_counter': 0  # Add frame counter for better ID generation
             }
-            print(f"[TRACKING] Created new tracker for session {session_id}")
+            self._log(f"[TRACKING] Created new tracker for session {session_id}")
         
         tracker_data = self.session_tracking[session_id]
         tracker = tracker_data['tracker']
         recognized_tracks = tracker_data['recognized_tracks']
+        unknown_tracks = tracker_data['unknown_tracks']
         tracker_data['frame_counter'] += 1
+        current_frame_idx = tracker_data['frame_counter']
         
         # Detect faces
-        faces = self.detect_faces(frame)
+        faces = self.detect_faces(frame, camera_slot=camera_slot, ai_input_max_side=ai_input_max_side)
         
         if not faces:
-            print("[RECOGNITION] No faces detected")
-            return [], {'total_faces': 0, 'recognized_count': 0, 'cached_count': 0, 'optimization_rate': 100}
+            self._log("[RECOGNITION] No faces detected")
+
+            # Keep tracker alive during temporary missed detections (e.g., head turn/partial occlusion)
+            # so overlay can continue following the last known track positions.
+            active_tracks = tracker.update([])
+            active_track_ids = {t.get('track_id') for t in active_tracks}
+
+            # Remove stale cache entries for tracks that no longer exist.
+            recognized_tracks_keys = list(recognized_tracks.keys())
+            for cached_track_id in recognized_tracks_keys:
+                if cached_track_id not in active_track_ids:
+                    recognized_tracks.pop(cached_track_id, None)
+
+            unknown_tracks_keys = list(unknown_tracks.keys())
+            for unknown_track_id in unknown_tracks_keys:
+                if unknown_track_id not in active_track_ids:
+                    unknown_tracks.pop(unknown_track_id, None)
+
+            results = []
+            cached_count = 0
+            for track in active_tracks:
+                track_id = track.get('track_id')
+                cached_identity = recognized_tracks.get(track_id, {})
+
+                track_name = cached_identity.get('name') or track.get('name') or 'Unknown'
+                track_id_number = cached_identity.get('id_number') or track.get('id_number') or 'N/A'
+                track_section = cached_identity.get('section') or track.get('section') or 'Unknown'
+                track_confidence = float(
+                    cached_identity.get('confidence', track.get('confidence', 0.0))
+                )
+
+                if track_name != 'Unknown':
+                    cached_count += 1
+
+                bbox = track.get('bbox', [0, 0, 0, 0])
+                results.append({
+                    'bbox': bbox.tolist() if isinstance(bbox, np.ndarray) else bbox,
+                    'landmarks': [],
+                    'name': track_name,
+                    'id_number': track_id_number,
+                    'section': track_section,
+                    'confidence': track_confidence,
+                    'det_score': 0.0,
+                    'tracked': True,
+                    'track_id': track_id,
+                    'needs_recognition': False,
+                    'retry_in_frames': 0,
+                    'recognized': (track_name != 'Unknown')
+                })
+
+            optimization_stats = {
+                'total_faces': 0,
+                'recognized_count': 0,
+                'cached_count': cached_count,
+                'optimization_rate': 100
+            }
+
+            modal_info = None
+            if self.hand_detection_enabled and session_id:
+                modal_info = self.detect_hands_and_check_modal(
+                    frame,
+                    results,
+                    session_id,
+                    camera_slot=camera_slot,
+                    modal_session_id=modal_session_id,
+                    frame_ts=frame_ts
+                )
+            return results, optimization_stats, modal_info
         
         # Prepare detections with better track ID assignment
         detections = []
@@ -626,29 +1037,14 @@ class FaceRecognitionSystem:
             detections.append(detection)
             face_embeddings.append(face['embedding'])
         
-        # Update tracker
-        active_tracks = tracker.get_active_tracks()
-        print(f"[TRACKING] Active tracks: {len(active_tracks)}")
-        
-        # Assign track IDs to faces before matching
-        face_track_map = {}
-        for i, face in enumerate(faces):
-            best_match_id = None
-            best_iou = 0
-            
-            for track in active_tracks:
-                iou_score = tracker.iou(face['bbox'], track['bbox'])
-                if iou_score > best_iou and iou_score > 0.3:
-                    best_iou = iou_score
-                    best_match_id = track['track_id']
-            
-            face_track_map[i] = best_match_id
-        
-        # Update tracker with all detections
+        # Update tracker with all detections; tracker writes track_id directly to each detection.
         tracker.update(detections)
-        
+
+        face_track_map = {i: det.get('track_id') for i, det in enumerate(detections)}
+
         # Get updated active tracks
         active_tracks = tracker.get_active_tracks()
+        self._log(f"[TRACKING] Active tracks: {len(active_tracks)}")
         
         optimization_stats = {
             'total_faces': len(faces),
@@ -659,17 +1055,103 @@ class FaceRecognitionSystem:
         
         results = []
         faces_needing_recognition = []
+
+        def _bbox_center_and_diag(bbox):
+            if isinstance(bbox, np.ndarray):
+                x1, y1, x2, y2 = bbox.astype(float)
+            else:
+                x1, y1, x2, y2 = [float(v) for v in bbox]
+            cx = (x1 + x2) * 0.5
+            cy = (y1 + y2) * 0.5
+            diag = max(1.0, np.hypot(x2 - x1, y2 - y1))
+            return cx, cy, diag
+
+        def _find_identity_transfer_candidate(current_track_id, current_bbox):
+            """Find a nearby recognized track whose identity can be reused for a new track id."""
+            if current_track_id is None:
+                return None
+
+            cur_cx, cur_cy, cur_diag = _bbox_center_and_diag(current_bbox)
+            best = None
+            best_score = -1e9
+
+            for candidate_id, candidate_track in tracker.tracks.items():
+                if candidate_id == current_track_id:
+                    continue
+                if not candidate_track.get('recognized'):
+                    continue
+
+                cand_name = candidate_track.get('name')
+                if not cand_name or cand_name == 'Unknown':
+                    continue
+
+                candidate_bbox = candidate_track.get('bbox')
+                if candidate_bbox is None:
+                    continue
+                if isinstance(candidate_bbox, np.ndarray) and candidate_bbox.size < 4:
+                    continue
+                if not isinstance(candidate_bbox, np.ndarray) and len(candidate_bbox) < 4:
+                    continue
+
+                iou = FaceTracker.iou(candidate_bbox, current_bbox)
+                cand_cx, cand_cy, cand_diag = _bbox_center_and_diag(candidate_bbox)
+                center_distance = np.hypot(cur_cx - cand_cx, cur_cy - cand_cy)
+                norm_distance = center_distance / max(cur_diag, cand_diag, 1.0)
+
+                disappeared_frames = int(tracker.disappeared.get(candidate_id, 0) or 0)
+
+                # Prefer overlap/proximity and recently active recognized tracks.
+                score = (iou * 1.8) - (norm_distance * 0.75) - (disappeared_frames * 0.03)
+
+                if (iou >= 0.10 or norm_distance <= 0.95) and score > best_score:
+                    best_score = score
+                    best = candidate_track
+
+            return best
         
         for i, face in enumerate(faces):
             track_id = face_track_map[i]
             is_tracked = track_id is not None
             matched_track = None
+            retry_in_frames = 0
             
             # Check if we have cached recognition for this track
             if track_id in recognized_tracks:
                 matched_track = recognized_tracks[track_id]
                 optimization_stats['cached_count'] += 1
-                print(f"[TRACKING] Using cached recognition for track {track_id}")
+                self._log(f"[TRACKING] Using cached recognition for track {track_id}")
+            elif track_id is not None:
+                # Fallback to tracker state so recognition stays decoupled from temporary cache misses.
+                live_track = tracker.tracks.get(track_id)
+                if live_track and live_track.get('recognized') and live_track.get('name') not in (None, '', 'Unknown'):
+                    matched_track = {
+                        'name': live_track.get('name', 'Unknown'),
+                        'id_number': live_track.get('id_number', 'N/A'),
+                        'section': live_track.get('section', 'Unknown'),
+                        'confidence': float(live_track.get('confidence', 0.0)),
+                    }
+                    recognized_tracks[track_id] = {
+                        **matched_track,
+                        'last_update': time.time()
+                    }
+                    optimization_stats['cached_count'] += 1
+                    self._log(f"[TRACKING] Using tracker-recognized state for track {track_id}")
+
+            if matched_track is None and track_id is not None:
+                transferred_track = _find_identity_transfer_candidate(track_id, face['bbox'])
+                if transferred_track is not None:
+                    matched_track = {
+                        'name': transferred_track.get('name', 'Unknown'),
+                        'id_number': transferred_track.get('id_number', 'N/A'),
+                        'section': transferred_track.get('section', 'Unknown'),
+                        'confidence': float(transferred_track.get('confidence', 0.0)),
+                    }
+                    recognized_tracks[track_id] = {
+                        **matched_track,
+                        'last_update': time.time()
+                    }
+                    optimization_stats['cached_count'] += 1
+                    self._log(f"[TRACKING] Transferred identity to new track {track_id}: {matched_track.get('name')}")
             
             if matched_track:
                 name = matched_track['name']
@@ -677,6 +1159,8 @@ class FaceRecognitionSystem:
                 section = matched_track['section']
                 confidence = matched_track['confidence']
                 needs_recognition = False
+                if track_id:
+                    unknown_tracks.pop(track_id, None)
                 
                 if track_id:
                     tracker.update_track_recognition(track_id, {
@@ -686,25 +1170,37 @@ class FaceRecognitionSystem:
                         'confidence': confidence
                     })
             else:
-                needs_recognition = True
+                needs_recognition = False
                 name = "Unknown"
                 id_number = "N/A"
                 section = "Unknown"
                 confidence = 0.0
-                
-                faces_needing_recognition.append({
-                    'index': i,
-                    'face': face,
-                    'embedding': face_embeddings[i],
-                    'track_id': track_id
-                })
+
+                # Unknown faces stay tracked continuously, but recognition runs only when retry is due.
+                should_retry_recognition = True
+                if track_id is not None:
+                    last_unknown_frame = unknown_tracks.get(track_id)
+                    if isinstance(last_unknown_frame, int):
+                        elapsed = current_frame_idx - last_unknown_frame
+                        if elapsed < self.unknown_retry_interval_frames:
+                            should_retry_recognition = False
+                            retry_in_frames = self.unknown_retry_interval_frames - elapsed
+
+                if should_retry_recognition:
+                    needs_recognition = True
+                    faces_needing_recognition.append({
+                        'index': i,
+                        'face': face,
+                        'embedding': face_embeddings[i],
+                        'track_id': track_id
+                    })
             
             # If no track ID was assigned but face is being tracked, generate one
             if not track_id and is_tracked:
                 # Generate a track ID based on face position and frame counter
                 bbox = face['bbox']
                 track_id = f"track_{bbox[0]}_{bbox[1]}_{tracker_data['frame_counter']}_{i}"
-                print(f"[TRACKING] Generated new track_id: {track_id}")
+                self._log(f"[TRACKING] Generated new track_id: {track_id}")
             
             results.append({
                 'bbox': face['bbox'].tolist() if isinstance(face['bbox'], np.ndarray) else face['bbox'],
@@ -717,18 +1213,45 @@ class FaceRecognitionSystem:
                 'tracked': is_tracked,
                 'track_id': track_id,  # Ensure track_id is always included
                 'needs_recognition': needs_recognition,
+                'retry_in_frames': int(retry_in_frames),
                 'recognized': (name != "Unknown")
             })
         
-        # Perform recognition for new faces
+        # Perform recognition for new faces (lazy embedding extraction when fast_mode)
+        recognitions_this_frame = 0
         for face_data in faces_needing_recognition:
             i = face_data['index']
             embedding = face_data['embedding']
             track_id = face_data['track_id']
-            
+
+            # Cap new recognitions per frame to keep latency predictable in crowded scenes.
+            if recognitions_this_frame >= self.max_new_recognitions_per_frame:
+                continue
+
+            # If we're in fast mode and embedding is missing, extract embedding from cropped face
+            if embedding is None and self.fast_mode:
+                face_item = face_data.get('face') or {}
+                embedding = self._extract_embedding_from_crop(frame, face_item.get('bbox'))
+
+                # Secondary fallback: detect from full frame and pick nearest face embedding.
+                if embedding is None:
+                    embedding = self._extract_embedding_from_full_frame_near_bbox(
+                        frame,
+                        face_item.get('bbox'),
+                        camera_slot=camera_slot,
+                        ai_input_max_side=ai_input_max_side
+                    )
+
+                # Reuse track embedding when available to avoid unnecessary unknown loops.
+                if embedding is None and track_id is not None:
+                    live_track = tracker.tracks.get(track_id) if tracker is not None else None
+                    if live_track is not None:
+                        embedding = live_track.get('emb')
+
             result = self._recognize_single_face(embedding, section_name)
             optimization_stats['recognized_count'] += 1
-            
+            recognitions_this_frame += 1
+
             # Update the result
             results[i]['name'] = result['name']
             results[i]['id_number'] = result.get('id_number', 'N/A')
@@ -736,12 +1259,12 @@ class FaceRecognitionSystem:
             results[i]['confidence'] = result['confidence']
             results[i]['recognized'] = (result['name'] != "Unknown")
             results[i]['needs_recognition'] = False
-            
+
             # If no track_id, generate one now
             if not results[i]['track_id']:
                 bbox = results[i]['bbox']
                 results[i]['track_id'] = f"track_{bbox[0]}_{bbox[1]}_{tracker_data['frame_counter']}_{i}"
-            
+
             # Cache the recognition if we have a track_id
             if results[i]['track_id'] and result['name'] != "Unknown":
                 recognized_tracks[results[i]['track_id']] = {
@@ -751,7 +1274,10 @@ class FaceRecognitionSystem:
                     'confidence': result['confidence'],
                     'last_update': time.time()
                 }
-                
+                unknown_tracks.pop(results[i]['track_id'], None)
+            elif results[i]['track_id']:
+                unknown_tracks[results[i]['track_id']] = current_frame_idx
+
                 # Update tracker if we have the track
                 if results[i]['track_id'] in [t['track_id'] for t in active_tracks]:
                     tracker.update_track_recognition(results[i]['track_id'], result)
@@ -764,33 +1290,76 @@ class FaceRecognitionSystem:
                  optimization_stats['total_faces']) * 100, 1
             )
         
-        print(f"[RECOGNITION] Results: {len(results)} faces, {optimization_stats['recognized_count']} recognized")
-        print(f"[TRACKING] Track IDs: {[r.get('track_id') for r in results]}")
+        self._log(f"[RECOGNITION] Results: {len(results)} faces, {optimization_stats['recognized_count']} recognized")
+        self._log(f"[TRACKING] Track IDs: {[r.get('track_id') for r in results]}")
         
         # CHECK FOR MODAL - IMPORTANT!
         modal_info = None
         if self.hand_detection_enabled and session_id:
-            print("[RECOGNITION] Checking for open palm modal...")
-            modal_info = self.detect_hands_and_check_modal(frame, results, session_id)
+            self._log("[RECOGNITION] Checking for open palm modal...")
+            modal_info = self.detect_hands_and_check_modal(
+                frame,
+                results,
+                session_id,
+                camera_slot=camera_slot,
+                modal_session_id=modal_session_id,
+                frame_ts=frame_ts
+            )
             
             if modal_info:
-                print(f"[RECOGNITION] Modal triggered! Adding to face {modal_info.get('track_id')}")
+                self._log(f"[RECOGNITION] Modal triggered! Adding to face {modal_info.get('track_id')}")
                 for result in results:
                     if result.get('track_id') == modal_info.get('track_id'):
                         result['modal_info'] = modal_info
-                        print(f"[RECOGNITION] Added modal info to face: {result.get('name')}")
+                        self._log(f"[RECOGNITION] Added modal info to face: {result.get('name')}")
                         break
             else:
-                print("[RECOGNITION] No modal triggered")
+                self._log("[RECOGNITION] No modal triggered")
         
         if results:
             results[0]['optimization_stats'] = optimization_stats
         
-        return results, optimization_stats
+        return results, optimization_stats, modal_info
     
     def _recognize_single_face(self, embedding, section_name=None):
+        # Fast-mode crop extraction can fail on blurred/partial faces.
+        # Treat missing/invalid embeddings as Unknown instead of raising.
+        if embedding is None:
+            return {
+                'name': 'Unknown',
+                'id_number': 'N/A',
+                'section': 'Unknown',
+                'confidence': 0.0,
+                'matched_id': None
+            }
+
+        try:
+            emb_arr = np.asarray(embedding, dtype=np.float32)
+        except Exception:
+            emb_arr = None
+
+        if emb_arr is None or emb_arr.size == 0:
+            return {
+                'name': 'Unknown',
+                'id_number': 'N/A',
+                'section': 'Unknown',
+                'confidence': 0.0,
+                'matched_id': None
+            }
+
+        emb_norm = float(np.linalg.norm(emb_arr))
+        if emb_norm <= 1e-8:
+            return {
+                'name': 'Unknown',
+                'id_number': 'N/A',
+                'section': 'Unknown',
+                'confidence': 0.0,
+                'matched_id': None
+            }
+
         best_match = None
         best_similarity = -1
+        second_best_similarity = -1
         best_name = "Unknown"
         best_id_number = "N/A"
         best_section = None
@@ -807,18 +1376,34 @@ class FaceRecognitionSystem:
             for person_id, data in section_data.items():
                 avg_embedding = data.get('avg_embedding')
                 if avg_embedding is not None:
-                    similarity = np.dot(embedding, avg_embedding) / (
-                        np.linalg.norm(embedding) * np.linalg.norm(avg_embedding)
-                    )
-                    
-                    if similarity > best_similarity and similarity > self.recognition_threshold:
+                    avg_arr = np.asarray(avg_embedding, dtype=np.float32)
+                    avg_norm = float(np.linalg.norm(avg_arr))
+                    if avg_norm <= 1e-8:
+                        continue
+
+                    similarity = np.dot(emb_arr, avg_arr) / (emb_norm * avg_norm)
+
+                    if similarity > best_similarity:
+                        second_best_similarity = best_similarity
                         best_similarity = similarity
                         best_match = person_id
                         best_name = data['name']
                         best_id_number = data.get('id_number', 'N/A')
                         best_section = sec_name
+                    elif similarity > second_best_similarity:
+                        second_best_similarity = similarity
+
+        margin = best_similarity - second_best_similarity
+        if best_similarity < self.recognition_threshold or (
+            second_best_similarity > 0 and margin < self.recognition_margin_threshold
+        ):
+            best_match = None
+            best_name = "Unknown"
+            best_id_number = "N/A"
+            best_section = None
+            best_similarity = 0.0
         
-        print(f"[RECOG SINGLE] Result: {best_name} ({best_similarity:.3f})")
+        self._log(f"[RECOG SINGLE] Result: {best_name} ({best_similarity:.3f})")
         return {
             'name': best_name,
             'id_number': best_id_number,
@@ -843,6 +1428,14 @@ class FaceRecognitionSystem:
         return True, "ID number is valid"
     
     def start_registration(self, session_id, person_name, id_number, section_name, samples_per_angle=5):
+        try:
+            samples_per_angle = int(samples_per_angle)
+        except (TypeError, ValueError):
+            return {'success': False, 'message': 'Samples per angle must be a valid number'}
+
+        if samples_per_angle < 15 or samples_per_angle > 50:
+            return {'success': False, 'message': 'Samples per angle must be between 15 and 50'}
+
         is_valid, message = self.validate_id_number(id_number)
         if not is_valid:
             return {'success': False, 'message': message}
@@ -888,7 +1481,31 @@ class FaceRecognitionSystem:
         
         face = max(faces, key=lambda f: (f['bbox'][2] - f['bbox'][0]) * (f['bbox'][3] - f['bbox'][1]))
         
-        embedding = face['embedding']
+        embedding = face.get('embedding')
+
+        # If in fast_mode and embedding missing, extract embedding from the cropped face
+        if embedding is None and self.fast_mode:
+            try:
+                bbox = face.get('bbox')
+                if isinstance(bbox, np.ndarray):
+                    x1, y1, x2, y2 = bbox.astype(int)
+                else:
+                    x1, y1, x2, y2 = map(int, bbox)
+
+                x1 = max(0, x1); y1 = max(0, y1)
+                x2 = min(frame.shape[1] - 1, x2); y2 = min(frame.shape[0] - 1, y2)
+
+                if x2 - x1 > 10 and y2 - y1 > 10:
+                    crop = frame[y1:y2, x1:x2]
+                    rgb_crop = cv2.cvtColor(crop, cv2.COLOR_BGR2RGB)
+                    try:
+                        dets = self.app.get(rgb_crop)
+                        if dets and len(dets) > 0:
+                            embedding = dets[0].normed_embedding
+                    except Exception:
+                        embedding = None
+            except Exception:
+                embedding = None
         current_angle = registration['current_angle']
         
         registration['angles'][current_angle].append(embedding)

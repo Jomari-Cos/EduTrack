@@ -2,6 +2,8 @@
 let recognitionInterval = null;
 let animationFrameId = null; // For requestAnimationFrame
 let isProcessing = false;
+let isProcessingA = false;
+let isProcessingB = false;
 let autoRecognition = true;
 let enableTracking = true;
 let enableHandDetection = true;
@@ -11,8 +13,23 @@ let selectedSection = '';
 let availableSections = [];
 let lastRecognitionTime = null;
 let sessionId = null;
+let sessionIdA = null;
+let sessionIdB = null;
+// Latest recognition results per camera (render asynchronously at display rate)
+let lastResultsA = [];
+let lastResultsB = [];
+let lastSourceFrameSizeA = null;
+let lastSourceFrameSizeB = null;
+let renderAnimationId = null;
+let renderFPS = 60;
+let streamHealthInterval = null;
 let attendanceToggle = false; // ADDED
 let markedAttendance = new Set(); // ADDED - Track already marked attendance today
+
+const preferredCam1StorageKey = 'preferredCam1DeviceId';
+const preferredCam2StorageKey = 'preferredCam2DeviceId';
+const swapCameraStorageKey = 'swapCameraMapping';
+let swapCameraMapping = false;
 
 // WebSocket variables
 let ws = null;
@@ -22,7 +39,29 @@ let wsMaxReconnectAttempts = 5;
 let wsReconnectDelay = 2000;
 let useWebSocket = true; // Toggle between WebSocket and HTTP
 let lastFrameTime = 0;
-let targetFPS = 10; // Target frames per second for WebSocket streaming
+const RECOGNITION_FPS_STORAGE_KEY = 'recognitionTargetFps';
+const RECOGNITION_FPS_DEFAULT = 3;
+const RECOGNITION_FPS_MIN = 3;
+const RECOGNITION_FPS_MAX = 20;
+const WS_ADAPTIVE_FPS_ENABLED = false;
+let targetFPS = RECOGNITION_FPS_DEFAULT;
+
+// Face overlay smoothing (render-side only, does not change recognition outputs)
+const FACE_MIN_SMOOTHING_ALPHA = 0.36;
+const FACE_MAX_SMOOTHING_ALPHA = 0.90;
+const FACE_TURBO_SMOOTHING_ALPHA = 0.95;
+const FACE_SMOOTHING_MOTION_SCALE = 520; // px/sec where smoothing reaches near max alpha
+const FACE_FAST_MOTION_THRESHOLD = 430; // px/sec where turbo tracking kicks in
+const FACE_PREDICTION_RATIO = 0.20; // smaller prediction window reduces overshoot/jumps
+const FACE_PREDICTION_BASE_MS = 55;
+const FACE_PREDICTION_MAX_MS = 140;
+const FACE_MAX_MOVE_PX_PER_SEC = 820;
+const FACE_STALE_MS = 1400;
+const RESULT_HOLD_MS = 900;
+const FACE_FOLLOW_AGGRESSIVENESS_STORAGE_KEY = 'faceFollowAggressiveness';
+let faceFollowAggressiveness = 1.0;
+let smoothedFacesA = new Map();
+let smoothedFacesB = new Map();
 
 // Tracking statistics
 let trackingStats = {
@@ -37,10 +76,13 @@ let trackingStats = {
 let modalTimer = null;
 let modalCountdown = 5;
 let currentModalTrackId = null;
+let currentModalSessionId = null;
+let isSavingPoints = false;
 let modal = null;
 
 // DOM Elements
-let video, overlay, toggleCameraBtn, retryCameraBtn, noCameraDiv;
+let video, video2, overlay, overlay2, overlayHands, overlayHands2, toggleCameraBtn, retryCameraBtn, noCameraDiv;
+let retryCamera2Btn, noCamera2Div, swapCamerasBtn;
 let autoRecognitionCheck, enableTrackingCheck, enableHandDetectionCheck;
 let debugModeCheck, showTrackIDsCheck, showLandmarksCheck, showHandLandmarksCheck;
 let detectedFacesEl, recognizedFacesEl, detectedHandsEl, facesList;
@@ -49,10 +91,81 @@ let searchSpeed, lastRecognitionTimeEl, processingTimeEl;
 let dbSections, dbPersons, sessionIdEl, activeTracksEl;
 let recognitionCountEl, optimizationRateEl, handCountEl, trackedFacesCountEl;
 let attendanceToggleCheck, attendanceStatus; // ADDED
+let faceFollowAggressivenessRange, faceFollowAggressivenessValue;
 
 // Camera state
 let cameraActive = false;
 let currentStream = null;
+let currentStreamB = null;
+let wsFrameCanvasA = null;
+let wsFrameCanvasB = null;
+let wsFrameCtxA = null;
+let wsFrameCtxB = null;
+const WS_FRAME_SIDE_MIN = 640;
+const WS_FRAME_SIDE_MAX = 1600;
+let wsCurrentMaxFrameSide = 1200;
+let wsCurrentJpegQuality = 0.58;
+let wsLatencyEMA = 0;
+let wsLastSentAtByCamera = { A: 0, B: 0 };
+let wsFrameSeqByCamera = { A: 0, B: 0 };
+let wsLastAppliedFrameSeqByCamera = { A: 0, B: 0 };
+let lastNonEmptyResultAtByCamera = { A: 0, B: 0 };
+let wsAdaptiveLastTuneAt = 0;
+const WS_ADAPTIVE_TUNE_INTERVAL_MS = 1500;
+let wsLastConfigAiInputMaxSide = null;
+let diagnosticsPanel = null;
+let diagnosticsInterval = null;
+let diagnosticsPrevRecognitionCalls = 0;
+let diagnosticsPrevHandFrames = 0;
+let handFramesProcessedA = 0;
+let handFramesProcessedB = 0;
+let diagnosticsSmallestHandArea = null;
+
+function clampRecognitionFps(value) {
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric)) return RECOGNITION_FPS_DEFAULT;
+    return Math.min(RECOGNITION_FPS_MAX, Math.max(RECOGNITION_FPS_MIN, Math.round(numeric)));
+}
+
+function applyRecognitionFps(value, options = {}) {
+    const fps = clampRecognitionFps(value);
+    targetFPS = fps;
+
+    if (options.persist !== false) {
+        localStorage.setItem(RECOGNITION_FPS_STORAGE_KEY, String(fps));
+    }
+
+    if (options.log !== false) {
+        console.log(`[Recognition] Target FPS set to ${fps}`);
+    }
+
+    return fps;
+}
+
+function loadRecognitionFpsPreference() {
+    const stored = localStorage.getItem(RECOGNITION_FPS_STORAGE_KEY);
+    if (!stored) {
+        return applyRecognitionFps(RECOGNITION_FPS_DEFAULT, { persist: true, log: false });
+    }
+    return applyRecognitionFps(stored, { persist: false, log: false });
+}
+
+window.setRecognitionFPS = function setRecognitionFPS(fps) {
+    const applied = applyRecognitionFps(fps, { persist: true, log: true });
+    return {
+        success: true,
+        targetFPS: applied,
+        minFPS: RECOGNITION_FPS_MIN,
+        maxFPS: RECOGNITION_FPS_MAX
+    };
+};
+
+// Higher capture resolution helps detect small/far hands in back rows.
+const CAMERA_CAPTURE_CONSTRAINTS = {
+    width: { ideal: 3840, max: 3840 },
+    height: { ideal: 2160, max: 2160 },
+    frameRate: { ideal: 30, max: 30 }
+};
 
 // Voice recognition
 let speechRecognition = null;
@@ -62,20 +175,156 @@ let commandCooldown = 1000;
 let voiceRecognitionBlocked = false; // Flag to prevent auto-restart after blocking errors
 
 // MediaPipe Hands variables
-let hands = null;
+let handsA = null;
+let handsB = null;
 let handsInitialized = false;
 let detectedHands = [];
 let handBoundingBoxes = [];
-let lastHandDetectionTime = 0;
+// Per-camera hand detection buffers
+let detectedHandsA = [];
+let detectedHandsB = [];
+let handBoundingBoxesA = [];
+let handBoundingBoxesB = [];
+// handProcessingCamera no longer used when using per-camera Hands instances
+let handProcessingCamera = null; // kept for backwards compatibility
+let lastHandDetectionTimeByCamera = { A: 0, B: 0 };
 let handDetectionThrottle = 100; // 10 FPS (100ms between detections)
+
+function getFaceKey(face, index) {
+    if (face && face.track_id) return `track:${face.track_id}`;
+    if (face && face.id_number && face.id_number !== 'N/A') return `id:${face.id_number}`;
+    if (face && face.bbox && face.bbox.length >= 4) {
+        const x1 = Number(face.bbox[0]) || 0;
+        const y1 = Number(face.bbox[1]) || 0;
+        const x2 = Number(face.bbox[2]) || 0;
+        const y2 = Number(face.bbox[3]) || 0;
+        const cx = Math.round((x1 + x2) / 2 / 24);
+        const cy = Math.round((y1 + y2) / 2 / 24);
+        return `approx:${cx}:${cy}`;
+    }
+    return `face:${face && face.name ? face.name : 'unknown'}:${index}`;
+}
+
+function clampDelta(previousValue, targetValue, dtMs) {
+    const maxStep = (FACE_MAX_MOVE_PX_PER_SEC * Math.max(1, dtMs)) / 1000;
+    const delta = targetValue - previousValue;
+    if (delta > maxStep) return previousValue + maxStep;
+    if (delta < -maxStep) return previousValue - maxStep;
+    return targetValue;
+}
+
+function smoothFacesForRender(faces, cache) {
+    const now = performance.now();
+    const visibleKeys = new Set();
+    const smoothed = [];
+
+    (faces || []).forEach((face, index) => {
+        if (!face || !face.bbox || face.bbox.length < 4) return;
+
+        const key = getFaceKey(face, index);
+        visibleKeys.add(key);
+
+        const target = face.bbox.map(v => Number(v) || 0);
+        const previous = cache.get(key);
+
+        let nextBbox = target;
+        let velocity = [0, 0, 0, 0];
+        if (previous && previous.bbox && previous.bbox.length === 4) {
+            const dt = Math.max(1, now - (previous.ts || now));
+            const rawVelocity = [
+                (target[0] - previous.bbox[0]) / dt,
+                (target[1] - previous.bbox[1]) / dt,
+                (target[2] - previous.bbox[2]) / dt,
+                (target[3] - previous.bbox[3]) / dt
+            ];
+
+            const prevVelocity = previous.velocity || [0, 0, 0, 0];
+            velocity = [
+                prevVelocity[0] * 0.55 + rawVelocity[0] * 0.45,
+                prevVelocity[1] * 0.55 + rawVelocity[1] * 0.45,
+                prevVelocity[2] * 0.55 + rawVelocity[2] * 0.45,
+                prevVelocity[3] * 0.55 + rawVelocity[3] * 0.45
+            ];
+
+            const centerDx = ((target[0] + target[2]) - (previous.bbox[0] + previous.bbox[2])) * 0.5;
+            const centerDy = ((target[1] + target[3]) - (previous.bbox[1] + previous.bbox[3])) * 0.5;
+            const motionPxPerSec = (Math.hypot(centerDx, centerDy) / dt) * 1000;
+            const motionFactor = Math.min(1, motionPxPerSec / FACE_SMOOTHING_MOTION_SCALE);
+            const curvedMotion = 1 - Math.pow(1 - motionFactor, 2);
+            let adaptiveAlpha = FACE_MIN_SMOOTHING_ALPHA + (FACE_MAX_SMOOTHING_ALPHA - FACE_MIN_SMOOTHING_ALPHA) * curvedMotion;
+
+            // Global aggressiveness control: >1 follows faster, <1 prioritizes stability.
+            const aggressionBoost = Math.max(0, faceFollowAggressiveness - 1) * 0.18;
+            const aggressionDamp = Math.max(0, 1 - faceFollowAggressiveness) * 0.12;
+            adaptiveAlpha = Math.min(
+                FACE_TURBO_SMOOTHING_ALPHA,
+                Math.max(0.20, adaptiveAlpha + aggressionBoost - aggressionDamp)
+            );
+
+            const fastMotionThreshold = FACE_FAST_MOTION_THRESHOLD / Math.max(0.70, faceFollowAggressiveness);
+            if (motionPxPerSec >= fastMotionThreshold) {
+                adaptiveAlpha = Math.max(adaptiveAlpha, FACE_TURBO_SMOOTHING_ALPHA);
+            }
+
+            const alphaBbox = [
+                previous.bbox[0] + (target[0] - previous.bbox[0]) * adaptiveAlpha,
+                previous.bbox[1] + (target[1] - previous.bbox[1]) * adaptiveAlpha,
+                previous.bbox[2] + (target[2] - previous.bbox[2]) * adaptiveAlpha,
+                previous.bbox[3] + (target[3] - previous.bbox[3]) * adaptiveAlpha
+            ];
+
+            nextBbox = [
+                clampDelta(previous.bbox[0], alphaBbox[0], dt),
+                clampDelta(previous.bbox[1], alphaBbox[1], dt),
+                clampDelta(previous.bbox[2], alphaBbox[2], dt),
+                clampDelta(previous.bbox[3], alphaBbox[3], dt)
+            ];
+        }
+
+        const predictionMs = Math.min(
+            FACE_PREDICTION_MAX_MS,
+            Math.max(
+                FACE_PREDICTION_BASE_MS,
+                (wsLatencyEMA || 0) * FACE_PREDICTION_RATIO +
+                Math.min(45, Math.hypot(velocity[0], velocity[1]) * 220)
+            )
+        );
+        const aggressivePredictionMs = predictionMs * (0.90 + faceFollowAggressiveness * 0.25);
+        const predictedBbox = [
+            nextBbox[0] + velocity[0] * aggressivePredictionMs,
+            nextBbox[1] + velocity[1] * aggressivePredictionMs,
+            nextBbox[2] + velocity[2] * aggressivePredictionMs,
+            nextBbox[3] + velocity[3] * aggressivePredictionMs
+        ];
+
+        cache.set(key, { bbox: nextBbox, velocity, ts: now });
+        smoothed.push({ ...face, bbox: predictedBbox });
+    });
+
+    cache.forEach((value, key) => {
+        if (visibleKeys.has(key)) return;
+        if (!value || !value.ts || now - value.ts > FACE_STALE_MS) {
+            cache.delete(key);
+        }
+    });
+
+    return smoothed;
+}
 
 // Initialize DOM elements and event listeners
 function initializeDOM() {
     video = document.getElementById('video');
+    video2 = document.getElementById('video2');
     overlay = document.getElementById('overlay');
+    overlay2 = document.getElementById('overlay2');
+    overlayHands = document.getElementById('overlayHands');
+    overlayHands2 = document.getElementById('overlayHands2');
     toggleCameraBtn = document.getElementById('toggleCamera');
     retryCameraBtn = document.getElementById('retryCamera');
     noCameraDiv = document.getElementById('noCamera');
+    retryCamera2Btn = document.getElementById('retryCamera2');
+    noCamera2Div = document.getElementById('noCamera2');
+    swapCamerasBtn = document.getElementById('swapCameras');
     autoRecognitionCheck = document.getElementById('autoRecognition');
     enableTrackingCheck = document.getElementById('enableTracking');
     enableHandDetectionCheck = document.getElementById('enableHandDetection');
@@ -102,10 +351,80 @@ function initializeDOM() {
     optimizationRateEl = document.getElementById('optimizationRate');
     handCountEl = document.getElementById('handCount');
     trackedFacesCountEl = document.getElementById('trackedFacesCount');
+    faceFollowAggressivenessRange = document.getElementById('faceFollowAggressiveness');
+    faceFollowAggressivenessValue = document.getElementById('faceFollowAggressivenessValue');
     
     // ADDED: Attendance elements
     attendanceToggleCheck = document.getElementById('attendanceToggle');
     attendanceStatus = document.getElementById('attendanceStatus');
+}
+
+function ensureDiagnosticsPanel() {
+    if (diagnosticsPanel) return diagnosticsPanel;
+
+    diagnosticsPanel = document.createElement('div');
+    diagnosticsPanel.id = 'liveDiagnosticsPanel';
+    diagnosticsPanel.style.cssText = [
+        'position: fixed',
+        'bottom: 20px',
+        'right: 20px',
+        'z-index: 9998',
+        'min-width: 240px',
+        'max-width: 320px',
+        'padding: 10px 12px',
+        'border-radius: 10px',
+        'background: rgba(16, 24, 32, 0.86)',
+        'color: #e7f3ff',
+        'font-size: 12px',
+        'line-height: 1.35',
+        'border: 1px solid rgba(94, 173, 255, 0.35)',
+        'backdrop-filter: blur(6px)',
+        'box-shadow: 0 6px 20px rgba(0,0,0,0.28)'
+    ].join(';');
+
+    diagnosticsPanel.innerHTML = '<div style="font-weight:600;margin-bottom:6px;">Live Diagnostics</div><div id="liveDiagnosticsContent">Loading...</div>';
+    document.body.appendChild(diagnosticsPanel);
+    return diagnosticsPanel;
+}
+
+function getVideoResolutionText(videoEl) {
+    if (!videoEl || !videoEl.videoWidth || !videoEl.videoHeight) return 'n/a';
+    return `${videoEl.videoWidth}x${videoEl.videoHeight}`;
+}
+
+function updateDiagnosticsPanel() {
+    const panel = ensureDiagnosticsPanel();
+    const content = panel.querySelector('#liveDiagnosticsContent');
+    if (!content) return;
+
+    const currentRecognitionCalls = Number(trackingStats.recognitionCalls || 0);
+    const currentHandFrames = handFramesProcessedA + handFramesProcessedB;
+
+    const recognitionFps = Math.max(0, currentRecognitionCalls - diagnosticsPrevRecognitionCalls);
+    const handFps = Math.max(0, currentHandFrames - diagnosticsPrevHandFrames);
+
+    diagnosticsPrevRecognitionCalls = currentRecognitionCalls;
+    diagnosticsPrevHandFrames = currentHandFrames;
+
+    const resA = getVideoResolutionText(video);
+    const resB = video2 ? getVideoResolutionText(video2) : 'off';
+    const latencyMs = wsLatencyEMA ? Math.round(wsLatencyEMA) : 0;
+    const wsState = wsConnected ? 'connected' : (useWebSocket ? 'reconnecting' : 'http mode');
+
+    content.innerHTML = [
+        `<div>Cam A: <strong>${resA}</strong> | Cam B: <strong>${resB}</strong></div>`,
+        `<div>Recognition FPS: <strong>${recognitionFps}</strong> | Hand FPS: <strong>${handFps}</strong></div>`,
+        `<div>Latency: <strong>${latencyMs}ms</strong> | Target FPS: <strong>${targetFPS}</strong></div>`,
+        `<div>TX Side: <strong>${wsCurrentMaxFrameSide}</strong> | JPEG: <strong>${wsCurrentJpegQuality.toFixed(2)}</strong></div>`,
+        `<div>WS: <strong>${wsState}</strong> | Hands: <strong>${trackingStats.handCount || 0}</strong></div>`
+    ].join('');
+}
+
+function startDiagnosticsPanel() {
+    ensureDiagnosticsPanel();
+    updateDiagnosticsPanel();
+    if (diagnosticsInterval) clearInterval(diagnosticsInterval);
+    diagnosticsInterval = setInterval(updateDiagnosticsPanel, 1000);
 }
 
 // Initialize modal when DOM loads
@@ -116,7 +435,7 @@ document.addEventListener('DOMContentLoaded', function() {
     
     // When modal is hidden, reset state
     document.getElementById('handRaiseModal').addEventListener('hidden.bs.modal', function() {
-        if (currentModalTrackId && sessionId) {
+        if (currentModalTrackId) {
             closeModalOnServer();
         }
         resetModal();
@@ -138,11 +457,21 @@ document.addEventListener('DOMContentLoaded', function() {
 
 });
 
+function isHandRaiseModalVisible() {
+    const modalElement = document.getElementById('handRaiseModal');
+    if (!modalElement) return false;
+    return modalElement.classList.contains('show');
+}
+
 // Initialize the application
 function initializeApp() {
-    // Generate initial session ID
-    sessionId = generateSessionId();
-    sessionIdEl.textContent = sessionId.substr(0, 12) + '...';
+    loadRecognitionFpsPreference();
+
+    // Generate initial per-camera session IDs
+    sessionIdA = generateSessionId();
+    sessionIdB = generateSessionId();
+    sessionId = sessionIdA; // keep legacy sessionId pointing to primary
+    if (sessionIdEl) sessionIdEl.textContent = sessionIdA.substr(0, 12) + '... / ' + sessionIdB.substr(0,12) + '...';
     
     // Load sections and current class
     loadSections();
@@ -169,6 +498,12 @@ function initializeApp() {
     // Event listeners
     toggleCameraBtn.addEventListener('click', toggleCamera);
     retryCameraBtn.addEventListener('click', retryCamera);
+    if (retryCamera2Btn) retryCamera2Btn.addEventListener('click', retryCamera);
+    if (swapCamerasBtn) {
+        swapCameraMapping = localStorage.getItem(swapCameraStorageKey) === '1';
+        updateSwapButtonLabel();
+        swapCamerasBtn.addEventListener('click', toggleSwapCameras);
+    }
     autoRecognitionCheck.addEventListener('change', toggleAutoRecognition);
     enableTrackingCheck.addEventListener('change', toggleTracking);
     enableHandDetectionCheck.addEventListener('change', toggleHandDetection);
@@ -176,15 +511,108 @@ function initializeApp() {
     sectionFilter.addEventListener('change', handleSectionChange);
     video.addEventListener('resize', resizeCanvasToVideo);
     video.addEventListener('loadeddata', resizeCanvasToVideo); // Ensure canvas resizes when video is ready
+    window.addEventListener('resize', resizeCanvasToVideo);
     
     // ADDED: Attendance event listener
     attendanceToggleCheck.addEventListener('change', toggleAttendance);
+
+    if (faceFollowAggressivenessRange) {
+        const storedAggressiveness = Number(localStorage.getItem(FACE_FOLLOW_AGGRESSIVENESS_STORAGE_KEY));
+        const initialAggressiveness = Number.isFinite(storedAggressiveness) && storedAggressiveness > 0
+            ? storedAggressiveness
+            : Number(faceFollowAggressivenessRange.value || 1);
+        setFaceFollowAggressiveness(initialAggressiveness);
+
+        faceFollowAggressivenessRange.addEventListener('input', function() {
+            setFaceFollowAggressiveness(this.value);
+        });
+    }
     
     // Initialize attendance
     checkAndResetAttendance();
     
     // Initialize MediaPipe Hands for hand detection
     initializeMediaPipeHands();
+    startDiagnosticsPanel();
+
+    // Resume camera/AI after tab restore or focus changes.
+    document.addEventListener('visibilitychange', handleResumeRecovery);
+    window.addEventListener('focus', handleResumeRecovery);
+    window.addEventListener('pageshow', handleResumeRecovery);
+}
+
+function setFaceFollowAggressiveness(value) {
+    const numericValue = Math.min(1.60, Math.max(0.70, Number(value) || 1));
+    faceFollowAggressiveness = numericValue;
+
+    if (faceFollowAggressivenessRange) {
+        faceFollowAggressivenessRange.value = numericValue.toFixed(2);
+    }
+    if (faceFollowAggressivenessValue) {
+        faceFollowAggressivenessValue.textContent = `${numericValue.toFixed(2)}x`;
+    }
+
+    localStorage.setItem(FACE_FOLLOW_AGGRESSIVENESS_STORAGE_KEY, numericValue.toFixed(2));
+}
+
+function updateSwapButtonLabel() {
+    if (!swapCamerasBtn) return;
+    swapCamerasBtn.innerHTML = `<i class="fas fa-exchange-alt me-2"></i>Swap Cameras: ${swapCameraMapping ? 'ON' : 'OFF'}`;
+}
+
+function toggleSwapCameras() {
+    swapCameraMapping = !swapCameraMapping;
+    localStorage.setItem(swapCameraStorageKey, swapCameraMapping ? '1' : '0');
+    updateSwapButtonLabel();
+
+    if (cameraActive) {
+        retryCamera();
+    }
+}
+
+function isVirtualCameraLabel(label) {
+    const text = String(label || '').toLowerCase();
+    return [
+        'iriun', 'obs virtual', 'obs-camera', 'manycam', 'youcam',
+        'droidcam', 'epoccam', 'snap camera', 'xsplit', 'camtwist'
+    ].some(keyword => text.includes(keyword));
+}
+
+function startStreamHealthWatchdog() {
+    stopStreamHealthWatchdog();
+    streamHealthInterval = setInterval(() => {
+        if (!cameraActive) return;
+
+        const cam1Dead = !currentStream || !currentStream.getVideoTracks().some(t => t.readyState === 'live');
+        const cam2Needed = !!video2;
+        const cam2Dead = cam2Needed && (!currentStreamB || !currentStreamB.getVideoTracks().some(t => t.readyState === 'live'));
+
+        if (cam1Dead || cam2Dead) {
+            console.warn('[Watchdog] Camera stream unhealthy, restarting cameras...');
+            retryCamera();
+        }
+    }, 2500);
+}
+
+function stopStreamHealthWatchdog() {
+    if (streamHealthInterval) {
+        clearInterval(streamHealthInterval);
+        streamHealthInterval = null;
+    }
+}
+
+function handleResumeRecovery() {
+    if (!cameraActive) return;
+
+    setTimeout(() => {
+        if (!cameraActive) return;
+
+        const cam1Ready = !!(currentStream && currentStream.getVideoTracks().some(t => t.readyState === 'live'));
+        const cam2Ready = !video2 || !!(currentStreamB && currentStreamB.getVideoTracks().some(t => t.readyState === 'live'));
+        if (!cam1Ready || !cam2Ready) {
+            retryCamera();
+        }
+    }, 300);
 }
 
 // ===================================================================
@@ -261,58 +689,71 @@ function initializeMediaPipeHands() {
     
     console.log('[MediaPipe] Initializing MediaPipe Hands...');
     
-    hands = new Hands({
-        locateFile: (file) => {
-            return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
-        }
+    // Create separate Hands instances for each camera for deterministic results
+    handsA = new Hands({
+        locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
     });
-    
-    hands.setOptions({
-        maxNumHands: 30, // Detect up to 30 hands (supports 20+ students)
+    handsA.setOptions({
+        maxNumHands: 8,
         modelComplexity: 1,
-        minDetectionConfidence: 0.3, // Lower threshold for better far-distance detection
-        minTrackingConfidence: 0.3 // Lower threshold for better far-distance tracking
+        minDetectionConfidence: 0.30,
+        minTrackingConfidence: 0.35
     });
-    
-    hands.onResults(onHandDetectionResults);
+    handsA.onResults((results) => processHandResults(results, 'A'));
+
+    // Initialize handsB only if a secondary video exists; otherwise keep null
+    if (video2) {
+        handsB = new Hands({ locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}` });
+        handsB.setOptions({
+            maxNumHands: 8,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.30,
+            minTrackingConfidence: 0.35
+        });
+        handsB.onResults((results) => processHandResults(results, 'B'));
+    }
+
     handsInitialized = true;
     
     console.log('[MediaPipe] MediaPipe Hands initialized successfully');
 }
 
 // Handle hand detection results from MediaPipe
-function onHandDetectionResults(results) {
+// Generic handler used by per-camera instances
+function processHandResults(results, cam) {
     if (!enableHandDetection) return;
-    
+
     const currentTime = Date.now();
-    if (currentTime - lastHandDetectionTime < handDetectionThrottle) {
+    const camKey = (cam === 'B') ? 'B' : 'A';
+    const lastTime = lastHandDetectionTimeByCamera[camKey] || 0;
+    if (currentTime - lastTime < handDetectionThrottle) {
         return; // Throttle to 10 FPS
     }
-    lastHandDetectionTime = currentTime;
-    
-    detectedHands = results.multiHandLandmarks || [];
-    handBoundingBoxes = [];
-    
-    // Ensure overlay has valid dimensions before calculating coordinates
-    if (!overlay.width || !overlay.height) {
-        console.warn('[MediaPipe] Overlay not ready, skipping hand detection frame');
+    lastHandDetectionTimeByCamera[camKey] = currentTime;
+
+    const handsResult = results.multiHandLandmarks || [];
+    const targetOverlay = (cam === 'B' && overlayHands2) ? overlayHands2 : overlayHands;
+    if (!targetOverlay || !targetOverlay.width || !targetOverlay.height) {
+        console.warn('[MediaPipe] Target overlay not ready, skipping hand detection frame for', cam);
         return;
     }
-    
-    // Calculate bounding boxes for each detected hand with adaptive padding
-    // OPTIMIZED: Only process wrist + fingertips (6 landmarks) instead of all 21 landmarks
-    detectedHands.forEach((landmarks, handIndex) => {
-        // Use overlay dimensions to match the drawing canvas
-        const videoWidth = overlay.width;
-        const videoHeight = overlay.height;
-        
-        // Key landmark indices: Wrist(0), Thumb(4), Index(8), Middle(12), Ring(16), Pinky(20)
+
+    if (cam === 'B') {
+        handFramesProcessedB += 1;
+    } else {
+        handFramesProcessedA += 1;
+    }
+
+    const videoWidth = targetOverlay.width;
+    const videoHeight = targetOverlay.height;
+    const handsForCamera = [];
+    const boxesForCamera = [];
+
+    handsResult.forEach((landmarks, handIndex) => {
         const keyIndices = [0, 4, 8, 12, 16, 20];
-        
-        // Get min/max coordinates from key landmarks only (71% reduction in processing)
+
         let minX = Infinity, minY = Infinity;
         let maxX = -Infinity, maxY = -Infinity;
-        
         keyIndices.forEach(index => {
             if (landmarks[index]) {
                 const landmark = landmarks[index];
@@ -324,93 +765,110 @@ function onHandDetectionResults(results) {
                 maxY = Math.max(maxY, y);
             }
         });
-        
-        // Calculate base dimensions
+
         const baseWidth = maxX - minX;
         const baseHeight = maxY - minY;
         const handSize = Math.max(baseWidth, baseHeight);
-        
-        // Adaptive padding based on hand size
-        let paddingPercent;
-        if (handSize < 100) {
-            paddingPercent = 0.30; // 30% padding for small hands
-        } else if (handSize < 150) {
-            paddingPercent = 0.25; // 25% padding for medium hands
-        } else {
-            paddingPercent = 0.20; // 20% padding for large hands
-        }
-        
+
+        let paddingPercent = 0.25;
+        if (handSize < 100) paddingPercent = 0.30;
+        else if (handSize < 150) paddingPercent = 0.25;
+        else paddingPercent = 0.20;
+
         const paddingX = baseWidth * paddingPercent;
         const paddingY = baseHeight * paddingPercent;
-        
-        // Calculate final bounding box with padding
+
         const finalX = Math.max(0, Math.round(minX - paddingX));
         const finalY = Math.max(0, Math.round(minY - paddingY));
         const finalWidth = Math.min(videoWidth - finalX, Math.round(baseWidth + paddingX * 2));
         const finalHeight = Math.min(videoHeight - finalY, Math.round(baseHeight + paddingY * 2));
-        
-        handBoundingBoxes.push({
-            x: finalX,
-            y: finalY,
-            width: finalWidth,
-            height: finalHeight,
-            landmarks: landmarks,
-            keyIndices: [0, 4, 8, 12, 16, 20] // Store for drawing optimization
-        });
-        
-        if (handIndex === 0) {
-            // Log dimensions for first hand only to avoid console spam
-            console.log(`[MediaPipe] Hand ${handIndex + 1}: overlay=(${videoWidth}x${videoHeight}), bbox=(${finalX}, ${finalY}, ${finalWidth}, ${finalHeight}), padding=${Math.round(paddingPercent*100)}%`);
+
+        boxesForCamera.push({ x: finalX, y: finalY, width: finalWidth, height: finalHeight });
+        handsForCamera.push(landmarks);
+
+        if (debugMode && handIndex === 0) {
+            console.log(`[MediaPipe] Hand ${handIndex + 1} (cam ${cam}): overlay=(${videoWidth}x${videoHeight}), bbox=(${finalX}, ${finalY}, ${finalWidth}, ${finalHeight})`);
         }
     });
-    
-    // Update stats
-    trackingStats.handCount = detectedHands.length;
-    if (handCountEl) {
-        handCountEl.textContent = detectedHands.length;
+
+    if (cam === 'B') {
+        detectedHandsB = handsForCamera;
+        handBoundingBoxesB = boxesForCamera;
+    } else {
+        detectedHandsA = handsForCamera;
+        handBoundingBoxesA = boxesForCamera;
     }
-    if (detectedHandsEl) {
-        detectedHandsEl.textContent = detectedHands.length;
+
+    const allBoxes = [...(handBoundingBoxesA || []), ...(handBoundingBoxesB || [])];
+    if (allBoxes.length > 0) {
+        diagnosticsSmallestHandArea = Math.min(...allBoxes.map(box => Math.max(1, (box.width || 0) * (box.height || 0))));
+    } else {
+        diagnosticsSmallestHandArea = null;
     }
-    
-    // Note: Hand drawing happens in drawRecognitionResults() after canvas clear
-    // Don't draw here to avoid accumulating boxes on top of each other
+
+    const totalHands = (detectedHandsA.length || 0) + (detectedHandsB.length || 0);
+    trackingStats.handCount = totalHands;
+    if (handCountEl) handCountEl.textContent = totalHands;
+    if (detectedHandsEl) detectedHandsEl.textContent = totalHands;
+
+    // Draw immediately on dedicated hand layer so hand visibility does not depend on recognition loop cadence.
+    const handOverlay = cam === 'B' ? overlayHands2 : overlayHands;
+    if (handOverlay) {
+        const handCtx = handOverlay.getContext('2d');
+        handCtx.clearRect(0, 0, handOverlay.width || 0, handOverlay.height || 0);
+        if (enableHandDetection && showHandLandmarks) {
+            drawHandsOnOverlay(handCtx);
+        }
+    }
 }
 
 // Draw hands on overlay canvas
 function drawHandsOnOverlay(ctx) {
-    if (!detectedHands || detectedHands.length === 0) return;
-    
     // Get the context if not provided
     if (!ctx) {
-        ctx = overlay.getContext('2d');
+        if (!overlayHands) return;
+        ctx = overlayHands.getContext('2d');
     }
-    
-    const videoWidth = overlay.width;
-    const videoHeight = overlay.height;
-    
+
+    // Determine which canvas we're drawing on and pick the corresponding hand buffers
+    let handsArr = detectedHandsA;
+    let boxesArr = handBoundingBoxesA;
+    if (ctx && ctx.canvas && overlayHands2 && ctx.canvas === overlayHands2) {
+        handsArr = detectedHandsB;
+        boxesArr = handBoundingBoxesB;
+    }
+
+    if (!handsArr || handsArr.length === 0) return;
+
+    const canvasWidth = (ctx && ctx.canvas) ? ctx.canvas.width : (overlayHands ? overlayHands.width : 0);
+    const canvasHeight = (ctx && ctx.canvas) ? ctx.canvas.height : (overlayHands ? overlayHands.height : 0);
+
     // Draw each hand
-    // Note: When called from drawRecognitionResults, context is already mirrored
-    // So we need to mirror X coordinates to compensate for the transform
-    detectedHands.forEach((landmarks, handIndex) => {
-        const bbox = handBoundingBoxes[handIndex];
-        
+    handsArr.forEach((landmarks, handIndex) => {
+        const bbox = boxesArr[handIndex];
+
         if (!bbox) return;
-        
-        // Mirror bounding box X coordinates for the transformed context
-        const mirroredX = videoWidth - bbox.x - bbox.width;
-        
+
+        const drawX = bbox.x;
+
+        // Draw adaptive bounding box to reduce clutter in crowded scenes.
+        const boxArea = Math.max(1, bbox.width * bbox.height);
+        const adaptiveLineWidth = boxArea > 28000 ? 2 : (boxArea > 14000 ? 1.6 : 1.2);
+        const labelHeight = boxArea > 22000 ? 24 : 20;
+        const labelWidth = boxArea > 22000 ? 100 : 88;
+        const labelFont = boxArea > 22000 ? 'bold 12px Arial' : 'bold 11px Arial';
+
         // Draw bounding box
         ctx.strokeStyle = '#9C27B0'; // Purple color for hands
-        ctx.lineWidth = 3;
-        ctx.strokeRect(mirroredX, bbox.y, bbox.width, bbox.height);
+        ctx.lineWidth = adaptiveLineWidth;
+        ctx.strokeRect(drawX, bbox.y, bbox.width, bbox.height);
         
         // Draw label
         ctx.fillStyle = 'rgba(156, 39, 176, 0.8)';
-        ctx.fillRect(mirroredX, bbox.y - 30, 120, 30);
+        ctx.fillRect(drawX, bbox.y - labelHeight, labelWidth, labelHeight);
         ctx.fillStyle = 'white';
-        ctx.font = 'bold 14px Arial';
-        ctx.fillText(`Hand ${handIndex + 1} ⚡`, mirroredX + 5, bbox.y - 10);
+        ctx.font = labelFont;
+        ctx.fillText(`Hand ${handIndex + 1} ⚡`, drawX + 5, bbox.y - 8);
         
         // OPTIMIZED: Draw only wrist + fingertips (6 landmarks instead of 21)
         const keyIndices = [0, 4, 8, 12, 16, 20];
@@ -419,17 +877,16 @@ function drawHandsOnOverlay(ctx) {
         keyIndices.forEach((index, keyIndex) => {
             if (landmarks[index]) {
                 const landmark = landmarks[index];
-                const x = landmark.x * videoWidth;
-                const y = landmark.y * videoHeight;
-                
-                // Mirror X coordinate for the transformed context
-                const mirroredLandmarkX = videoWidth - x;
+                const x = landmark.x * canvasWidth;
+                const y = landmark.y * canvasHeight;
+
+                const landmarkX = x;
                 
                 // Draw key points with larger size
                 const isWrist = index === 0;
                 ctx.fillStyle = isWrist ? '#00E5FF' : '#FFD700'; // Cyan for wrist, gold for fingertips
                 ctx.beginPath();
-                ctx.arc(mirroredLandmarkX, y, isWrist ? 5 : 6, 0, Math.PI * 2);
+                ctx.arc(landmarkX, y, isWrist ? 5 : 6, 0, Math.PI * 2);
                 ctx.fill();
                 
                 // Draw label in debug mode
@@ -438,8 +895,8 @@ function drawHandsOnOverlay(ctx) {
                     ctx.font = 'bold 9px Arial';
                     ctx.strokeStyle = 'black';
                     ctx.lineWidth = 2;
-                    ctx.strokeText(keyNames[keyIndex], mirroredLandmarkX + 8, y + 4);
-                    ctx.fillText(keyNames[keyIndex], mirroredLandmarkX + 8, y + 4);
+                    ctx.strokeText(keyNames[keyIndex], landmarkX + 8, y + 4);
+                    ctx.fillText(keyNames[keyIndex], landmarkX + 8, y + 4);
                 }
             }
         });
@@ -460,13 +917,12 @@ function drawHandsOnOverlay(ctx) {
                     const fingertip = landmarks[keyIndices[i]];
                     
                     if (fingertip) {
-                        // Mirror X coordinates for lines
-                        const wristX = videoWidth - (wrist.x * videoWidth);
-                        const tipX = videoWidth - (fingertip.x * videoWidth);
+                        const wristX = wrist.x * canvasWidth;
+                        const tipX = fingertip.x * canvasWidth;
                         
                         ctx.beginPath();
-                        ctx.moveTo(wristX, wrist.y * videoHeight);
-                        ctx.lineTo(tipX, fingertip.y * videoHeight);
+                        ctx.moveTo(wristX, wrist.y * canvasHeight);
+                        ctx.lineTo(tipX, fingertip.y * canvasHeight);
                         ctx.stroke();
                     }
                 }
@@ -736,6 +1192,9 @@ async function showAttendanceSummary() {
                                                 <th style="padding: 1rem;">#</th>
                                                 <th style="padding: 1rem;">Student Name</th>
                                                 <th style="padding: 1rem;">Student ID</th>
+                                                <th style="padding: 1rem;">College</th>
+                                                <th style="padding: 1rem;">Department</th>
+                                                <th style="padding: 1rem;">Level</th>
                                                 <th style="padding: 1rem;">Section</th>
                                             </tr>
                                         </thead>
@@ -746,10 +1205,13 @@ async function showAttendanceSummary() {
                                                         <td style="padding: 0.9rem;">${index + 1}</td>
                                                         <td style="padding: 0.9rem;">${student.name}</td>
                                                         <td style="padding: 0.9rem;"><span class="badge bg-info" style="font-size: 0.9rem; padding: 0.4rem 0.8rem;">${student.student_id}</span></td>
+                                                        <td style="padding: 0.9rem;">${student.college || '-'}</td>
+                                                        <td style="padding: 0.9rem;">${student.department || '-'}</td>
+                                                        <td style="padding: 0.9rem;">${student.grade_level || '-'}</td>
                                                         <td style="padding: 0.9rem;"><span class="badge bg-secondary" style="font-size: 0.9rem; padding: 0.4rem 0.8rem;">${student.section}</span></td>
                                                     </tr>
                                                 `).join('') : 
-                                                `<tr><td colspan="4" class="text-center text-muted">No attendance records for today</td></tr>`
+                                                `<tr><td colspan="7" class="text-center text-muted">No attendance records for today</td></tr>`
                                             }
                                         </tbody>
                                     </table>
@@ -787,25 +1249,33 @@ async function showAttendanceSummary() {
 function exportAttendance() {
     const rows = [];
     const table = document.querySelector('#attendanceSummaryModal table tbody');
+
+    const csvEscape = (value) => {
+        const text = String(value ?? "").replace(/"/g, '""');
+        return `"${text}"`;
+    };
     
     if (table) {
         table.querySelectorAll('tr').forEach(row => {
             const cells = row.querySelectorAll('td');
-            if (cells.length >= 4) {
+            if (cells.length >= 7) {
                 const rowData = [
-                    cells[0].textContent,
-                    cells[1].textContent,
-                    cells[2].querySelector('.badge').textContent,
-                    cells[3].querySelector('.badge').textContent
+                    cells[0].textContent.trim(),
+                    cells[1].textContent.trim(),
+                    cells[2].querySelector('.badge')?.textContent?.trim() || cells[2].textContent.trim(),
+                    cells[3].textContent.trim(),
+                    cells[4].textContent.trim(),
+                    cells[5].textContent.trim(),
+                    cells[6].querySelector('.badge')?.textContent?.trim() || cells[6].textContent.trim(),
                 ];
-                rows.push(rowData.join(','));
+                rows.push(rowData.map(csvEscape).join(','));
             }
         });
     }
     
     if (rows.length > 0) {
         const csvContent = "data:text/csv;charset=utf-8," 
-            + ["No.,Name,Student ID,Section", ...rows].join("\n");
+            + ["No.,Name,Student ID,College,Department,Level,Section", ...rows].join("\n");
         
         const encodedUri = encodeURI(csvContent);
         const link = document.createElement("a");
@@ -892,6 +1362,7 @@ function refreshSections() {
 function handleSectionChange() {
     selectedSection = this.value;
     updateSectionInfo();
+    loadLiveRecitationPoints();
     
     // Clear current results if section changed
     resetRecognitionResults();
@@ -952,6 +1423,60 @@ async function loadCurrentClass() {
         // Select the section in the sectionFilter dropdown if it exists
         selectSectionInFilter(current.section);
     }
+
+    loadLiveRecitationPoints();
+}
+
+function renderRecitationLeaderboard(rows = []) {
+    const container = document.getElementById('recitationLeaderboard');
+    if (!container) return;
+
+    if (!rows.length) {
+        container.innerHTML = '<div class="text-center text-muted small py-2">No recitation points yet for this filter.</div>';
+        return;
+    }
+
+    container.innerHTML = rows.slice(0, 12).map((row, index) => `
+        <div class="recitation-row">
+            <div class="small">
+                <span class="text-muted me-1">#${index + 1}</span>
+                <strong>${row.name || row.student_id || 'Unknown'}</strong>
+                <div class="text-muted" style="font-size: 0.72rem;">${row.section || '-'}</div>
+            </div>
+            <div class="recitation-points">${Number(row.total_points || 0)} pts</div>
+        </div>
+    `).join('');
+}
+
+async function loadLiveRecitationPoints() {
+    const container = document.getElementById('recitationLeaderboard');
+    if (!container) return;
+
+    const subject = (document.getElementById('currentSubject')?.textContent || '').trim();
+    const params = new URLSearchParams();
+
+    if (selectedSection) {
+        params.set('section', selectedSection);
+    }
+    if (subject && subject.toUpperCase() !== 'SUBJECT') {
+        params.set('subject', subject);
+    }
+
+    container.innerHTML = '<div class="text-center text-muted small py-2">Loading...</div>';
+
+    try {
+        const response = await fetch(`/api/live-recitation-points?${params.toString()}`);
+        const data = await response.json();
+
+        if (!response.ok || !data.success) {
+            throw new Error(data.message || 'Unable to load recitation totals');
+        }
+
+        renderRecitationLeaderboard(data.rows || []);
+    } catch (error) {
+        console.error('Failed to load live recitation points:', error);
+        container.innerHTML = '<div class="text-center text-danger small py-2">Failed to load recitation totals.</div>';
+    }
 }
 
 function selectSectionInFilter(sectionName) {
@@ -981,33 +1506,118 @@ function selectSectionInFilter(sectionName) {
 
 async function startCamera() {
     try {
-        // Stop any existing stream
+        // Stop any existing streams
         if (currentStream) {
             currentStream.getTracks().forEach(track => track.stop());
+            currentStream = null;
         }
-        
-        // Get camera stream
-        const stream = await navigator.mediaDevices.getUserMedia({
-            video: {
-                width: { ideal: 640 },
-                height: { ideal: 480 },
-                facingMode: 'user'
-            },
-            audio: false
-        });
-        
-        // Set stream to video element
-        video.srcObject = stream;
-        currentStream = stream;
-        
-        // Wait for video to be ready
-        await new Promise((resolve) => {
-            video.onloadedmetadata = () => {
-                video.play();
-                resizeCanvasToVideo();
-                resolve();
-            };
-        });
+        if (currentStreamB) {
+            currentStreamB.getTracks().forEach(track => track.stop());
+            currentStreamB = null;
+        }
+
+        // Enumerate devices and prioritize physical cameras over virtual webcams.
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const videoInputs = devices.filter(d => d.kind === 'videoinput');
+        let physicalInputs = videoInputs.filter(d => !isVirtualCameraLabel(d.label));
+        if (physicalInputs.length === 0) {
+            physicalInputs = videoInputs;
+        }
+
+        const preferred1 = localStorage.getItem(preferredCam1StorageKey);
+        const preferred2 = localStorage.getItem(preferredCam2StorageKey);
+
+        if (preferred1) {
+            physicalInputs.sort((a, b) => {
+                if (a.deviceId === preferred1) return -1;
+                if (b.deviceId === preferred1) return 1;
+                return 0;
+            });
+        }
+
+        let selectedA = physicalInputs[0] || null;
+        let selectedB = null;
+
+        if (physicalInputs.length >= 2) {
+            if (preferred2) {
+                const preferredSecondary = physicalInputs.find(d => d.deviceId === preferred2 && d.deviceId !== (selectedA && selectedA.deviceId));
+                if (preferredSecondary) {
+                    selectedB = preferredSecondary;
+                }
+            }
+            if (!selectedB) {
+                selectedB = physicalInputs.find(d => !selectedA || d.deviceId !== selectedA.deviceId) || null;
+            }
+        }
+
+        if (swapCameraMapping && selectedA && selectedB) {
+            const temp = selectedA;
+            selectedA = selectedB;
+            selectedB = temp;
+        }
+
+        if (video2 && selectedA && selectedB) {
+            const idA = selectedA.deviceId;
+            const idB = selectedB.deviceId;
+
+            const streamA = await navigator.mediaDevices.getUserMedia({
+                video: { deviceId: { exact: idA }, ...CAMERA_CAPTURE_CONSTRAINTS },
+                audio: false
+            });
+            const streamB = await navigator.mediaDevices.getUserMedia({
+                video: { deviceId: { exact: idB }, ...CAMERA_CAPTURE_CONSTRAINTS },
+                audio: false
+            });
+
+            await tryBoostTrackResolution(streamA, 'camera A');
+            await tryBoostTrackResolution(streamB, 'camera B');
+
+            video.srcObject = streamA;
+            video2.srcObject = streamB;
+            currentStream = streamA;
+            currentStreamB = streamB;
+
+            // Wait for both to be ready
+            await Promise.all([
+                new Promise((resolve) => { video.onloadedmetadata = () => { video.play(); resolve(); }; }),
+                new Promise((resolve) => { video2.onloadedmetadata = () => { video2.play(); resolve(); }; })
+            ]);
+
+            localStorage.setItem(preferredCam1StorageKey, idA);
+            localStorage.setItem(preferredCam2StorageKey, idB);
+
+            // Resize overlays after both streams start
+            resizeCanvasToVideo();
+            if (noCamera2Div) noCamera2Div.style.display = 'none';
+        } else {
+            // Fallback to single camera
+            const stream = await navigator.mediaDevices.getUserMedia({
+                video: selectedA
+                    ? { deviceId: { exact: selectedA.deviceId }, ...CAMERA_CAPTURE_CONSTRAINTS }
+                    : { ...CAMERA_CAPTURE_CONSTRAINTS, facingMode: 'user' },
+                audio: false
+            });
+
+            await tryBoostTrackResolution(stream, 'camera A');
+
+            video.srcObject = stream;
+            currentStream = stream;
+            if (selectedA) {
+                localStorage.setItem(preferredCam1StorageKey, selectedA.deviceId);
+            }
+            if (noCamera2Div) {
+                noCamera2Div.style.display = video2 ? 'flex' : 'none';
+            }
+
+            // Wait for video to be ready
+            await new Promise((resolve) => {
+                video.onloadedmetadata = () => {
+                    video.play();
+                    resizeCanvasToVideo();
+                    resolve();
+                };
+            });
+        }
         
         return true;
     } catch (error) {
@@ -1017,23 +1627,67 @@ async function startCamera() {
 }
 
 function stopCamera() {
+    stopStreamHealthWatchdog();
+
     if (currentStream) {
         currentStream.getTracks().forEach(track => track.stop());
         currentStream = null;
     }
-    
+    if (currentStreamB) {
+        currentStreamB.getTracks().forEach(track => track.stop());
+        currentStreamB = null;
+    }
+
     if (video) {
         video.srcObject = null;
+    }
+    if (video2) {
+        video2.srcObject = null;
     }
 }
 
 function resizeCanvasToVideo() {
-    if (video.videoWidth && video.videoHeight) {
-        overlay.width = video.videoWidth;
-        overlay.height = video.videoHeight;
-        console.log(`[Canvas] Resized overlay to match video: ${video.videoWidth}x${video.videoHeight}`);
-    } else {
-        console.warn('[Canvas] Cannot resize overlay - video dimensions not ready');
+    function resizeFor(videoEl, overlayEl) {
+        if (!videoEl || !overlayEl) return;
+        if (videoEl.videoWidth && videoEl.videoHeight) {
+            const containerWidth = videoEl.clientWidth;
+            const containerHeight = videoEl.clientHeight;
+            const videoAspect = videoEl.videoWidth / videoEl.videoHeight;
+            const containerAspect = containerWidth / containerHeight;
+
+            let displayWidth, displayHeight, offsetX = 0, offsetY = 0;
+
+            if (containerAspect > videoAspect) {
+                displayHeight = containerHeight;
+                displayWidth = Math.round(displayHeight * videoAspect);
+                offsetX = Math.round((containerWidth - displayWidth) / 2);
+            } else {
+                displayWidth = containerWidth;
+                displayHeight = Math.round(displayWidth / videoAspect);
+                offsetY = Math.round((containerHeight - displayHeight) / 2);
+            }
+
+            overlayEl.style.left = `${offsetX}px`;
+            overlayEl.style.top = `${offsetY}px`;
+            overlayEl.style.width = `${displayWidth}px`;
+            overlayEl.style.height = `${displayHeight}px`;
+
+            overlayEl.width = displayWidth;
+            overlayEl.height = displayHeight;
+
+            console.log(`[Canvas] Resized overlay to display: ${displayWidth}x${displayHeight}, offset(${offsetX},${offsetY}), src:${videoEl.videoWidth}x${videoEl.videoHeight}`);
+        } else {
+            console.warn('[Canvas] Cannot resize overlay - video dimensions not ready');
+        }
+    }
+
+    // Resize primary overlays
+    resizeFor(video, overlay);
+    resizeFor(video, overlayHands);
+    // Resize secondary overlays if present
+    if (video2 && overlay2) {
+        resizeFor(video2, overlay2);
+        resizeFor(video2, overlayHands2);
     }
 }
 
@@ -1047,9 +1701,21 @@ async function processHandDetection() {
         return;
     }
     
-    if (video.readyState === video.HAVE_ENOUGH_DATA) {
-        // Send frame to MediaPipe Hands
-        await hands.send({ image: video });
+    if (video.readyState === video.HAVE_ENOUGH_DATA && handsA) {
+        try {
+            await handsA.send({ image: video });
+        } catch (err) {
+            console.error('MediaPipe send error (A):', err);
+        }
+    }
+
+    // Also process secondary camera if available
+    if (video2 && video2.readyState === video2.HAVE_ENOUGH_DATA && handsB) {
+        try {
+            await handsB.send({ image: video2 });
+        } catch (err) {
+            console.error('MediaPipe send error (B):', err);
+        }
     }
     
     // Continue processing
@@ -1084,6 +1750,8 @@ async function toggleCamera() {
             if (enableHandDetection && handsInitialized) {
                 processHandDetection();
             }
+
+            startStreamHealthWatchdog();
         } else {
             noCameraDiv.style.display = 'flex';
         }
@@ -1097,9 +1765,8 @@ async function toggleCamera() {
         // Stop recognition
         stopRecognition();
         
-        // Clear overlay
-        const ctx = overlay.getContext('2d');
-        ctx.clearRect(0, 0, overlay.width, overlay.height);
+        // Clear all overlay layers
+        clearAllOverlays();
         
         // Reset counters
         resetRecognitionResults();
@@ -1109,6 +1776,7 @@ async function toggleCamera() {
 // Retry camera
 async function retryCamera() {
     noCameraDiv.style.display = 'none';
+    if (noCamera2Div) noCamera2Div.style.display = 'none';
     const success = await startCamera();
     if (success) {
         cameraActive = true;
@@ -1124,6 +1792,10 @@ async function retryCamera() {
         if (enableHandDetection && handsInitialized) {
             processHandDetection();
         }
+
+        startStreamHealthWatchdog();
+    } else {
+        if (noCamera2Div && video2) noCamera2Div.style.display = 'flex';
     }
 }
 
@@ -1164,11 +1836,15 @@ function toggleHandDetection() {
             modal.hide();
         }
         // Clear hand detections
-        detectedHands = [];
-        handBoundingBoxes = [];
+        detectedHandsA = [];
+        detectedHandsB = [];
+        handBoundingBoxesA = [];
+        handBoundingBoxesB = [];
         trackingStats.handCount = 0;
         if (handCountEl) handCountEl.textContent = '0';
         if (detectedHandsEl) detectedHandsEl.textContent = '0';
+        clearOverlayCanvas(overlayHands);
+        clearOverlayCanvas(overlayHands2);
     } else {
         // Start hand detection if camera is active
         if (cameraActive && handsInitialized) {
@@ -1225,151 +1901,81 @@ async function clearTracking() {
 
 // Manual recognition
 async function recognizeFrame() {
-    if (!cameraActive || isProcessing) return;
-    
-    const startTime = performance.now();
-    isProcessing = true;
-    
-    try {
-        // Capture frame
+    if (!cameraActive) return;
+
+    // Helper to capture and send frame for a given video element and camera id
+    async function captureAndSend(videoEl, cameraId) {
+        if (cameraId === 'A' && isProcessingA) return null;
+        if (cameraId === 'B' && isProcessingB) return null;
+        if (!videoEl || !videoEl.videoWidth || !videoEl.videoHeight) return null;
+        const startTime = performance.now();
+
+        if (cameraId === 'A') isProcessingA = true;
+        if (cameraId === 'B') isProcessingB = true;
+
+        // Create canvas and capture frame
         const canvas = document.createElement('canvas');
-        canvas.width = video.videoWidth;
-        canvas.height = video.videoHeight;
+        canvas.width = videoEl.videoWidth;
+        canvas.height = videoEl.videoHeight;
         const ctx = canvas.getContext('2d');
-        
-        // Draw video frame to canvas (mirror it back to normal)
-        ctx.scale(-1, 1);
-        ctx.drawImage(video, 0, 0, -canvas.width, canvas.height);
-        
+
+        ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+
         const imageData = canvas.toDataURL('image/jpeg', 0.8);
-        
-        // Prepare request data
+
         const requestData = {
             image: imageData,
-            session_id: enableTracking ? sessionId : null,
-            enable_hand_detection: enableHandDetection
+            session_id: enableTracking ? (cameraId === 'B' ? sessionIdB : sessionIdA) : null,
+            enable_hand_detection: enableHandDetection,
+            camera: cameraId
         };
-        
-        if (selectedSection) {
-            requestData.section = selectedSection;
-        }
-        
-        // Send to server with tracking
+        if (selectedSection) requestData.section = selectedSection;
+
         trackingStats.totalFrames++;
-        const response = await fetch('/api/recognize_face', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(requestData)
-        });
-        
-        const result = await response.json();
-        
-        if (result.success) {
-            trackingStats.recognitionCalls++;
-            lastRecognitionTime = new Date();
-            lastRecognitionTimeEl.textContent = lastRecognitionTime.toLocaleTimeString();
-            
-            // Update session ID if returned
-            if (result.session_id && !sessionId) {
-                sessionId = result.session_id;
-                sessionIdEl.textContent = sessionId.substr(0, 12) + '...';
-            }
-            
-            updateRecognitionResults(result.faces);
-            drawRecognitionResults(result.faces, canvas);
-            
-            // NOTE: Hand detection is now handled by MediaPipe Hands (browser-based)
-            // Old backend hand detection code removed
-            // MediaPipe hands are drawn automatically in drawRecognitionResults()
-            
-            // Update optimization statistics
-            if (result.optimization_stats) {
-                const opt = result.optimization_stats;
-                trackingStats.optimizationRate = opt.optimization_rate || 0;
-                
-                // Update UI with optimization info
-                const optRate = Math.round(opt.optimization_rate);
-                const savedCalls = opt.total_faces - opt.recognized_count;
-                
-                if (opt.total_faces > 0) {
-                    searchSpeed.innerHTML = `
-                        <i class="fas fa-bolt me-1"></i>
-                        Optimization: ${optRate}% (Saved ${savedCalls} recog calls)
-                    `;
-                    
-                    // Update tracking stats
-                    recognitionCountEl.textContent = opt.recognized_count;
-                    optimizationRateEl.textContent = `${optRate}%`;
-                    
-                    // Color code based on optimization rate
-                    if (optRate > 80) {
-                        optimizationRateEl.className = 'optimization-badge';
-                    } else if (optRate > 50) {
-                        optimizationRateEl.className = 'badge bg-warning';
+        try {
+            const response = await fetch('/api/recognize_face', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(requestData)
+            });
+            const result = await response.json();
+            if (result.success) {
+                trackingStats.recognitionCalls++;
+                lastRecognitionTime = new Date();
+                lastRecognitionTimeEl.textContent = lastRecognitionTime.toLocaleTimeString();
+
+                if (result.session_id) {
+                    if (cameraId === 'B') {
+                        sessionIdB = result.session_id;
                     } else {
-                        optimizationRateEl.className = 'badge bg-danger';
+                        sessionIdA = result.session_id;
+                        sessionId = result.session_id;
+                    }
+                    if (sessionIdEl) {
+                        sessionIdEl.textContent = `${String(sessionIdA || '').substr(0, 12)}... / ${String(sessionIdB || '').substr(0, 12)}...`;
                     }
                 }
+
+                // Apply per-camera result with short hold to avoid track flicker.
+                applyRecognitionResultForCamera(cameraId, result.faces || [], result.frame_size || null);
+
+                const combined = ([]).concat(lastResultsA || [], lastResultsB || []);
+                updateRecognitionResults(combined);
             }
-            
-            // Update tracking stats
-            updateTrackingStats(result.faces);
-            
-            // Check for hand raise modal
-            if (result.faces && result.faces.length > 0) {
-                // Check each face for modal_info
-                for (let face of result.faces) {
-                    if (face.modal_info && face.modal_info.modal_active) {
-                        const modalInfo = face.modal_info;
-                        
-                        // Only show modal if it's a new one and hand detection is enabled
-                        if (modalInfo.track_id !== currentModalTrackId && enableHandDetection) {
-                            console.log('Hand raise detected for track:', modalInfo.track_id);
-                            
-                            // Extract face image from the frame for the modal
-                            let faceImageData = null;
-                            const faceWithModal = result.faces.find(f => f.track_id === modalInfo.track_id);
-                            if (faceWithModal) {
-                                // Crop face from canvas
-                                const faceCanvas = document.createElement('canvas');
-                                const [x1, y1, x2, y2] = faceWithModal.bbox;
-                                const faceWidth = x2 - x1;
-                                const faceHeight = y2 - y1;
-                                
-                                // Add padding
-                                const padding = 20;
-                                const cropX = Math.max(0, x1 - padding);
-                                const cropY = Math.max(0, y1 - padding);
-                                const cropWidth = Math.min(canvas.width - cropX, faceWidth + padding * 2);
-                                const cropHeight = Math.min(canvas.height - cropY, faceHeight + padding * 2);
-                                
-                                faceCanvas.width = cropWidth;
-                                faceCanvas.height = cropHeight;
-                                const faceCtx = faceCanvas.getContext('2d');
-                                
-                                // Draw cropped face (mirror back to correct orientation)
-                                faceCtx.scale(-1, 1);
-                                faceCtx.drawImage(canvas, -cropX - cropWidth, cropY, cropWidth, cropHeight);
-                                
-                                faceImageData = faceCanvas.toDataURL('image/jpeg', 0.9);
-                            }
-                            
-                            showHandRaiseModal(modalInfo, faceImageData);
-                            break; // Only show first modal
-                        }
-                    }
-                }
-            }
+        } catch (err) {
+            console.error('Recognition request failed:', err);
+        } finally {
+            if (cameraId === 'A') isProcessingA = false;
+            if (cameraId === 'B') isProcessingB = false;
+            isProcessing = isProcessingA || isProcessingB;
         }
-        
-        const endTime = performance.now();
-        processingTimeEl.textContent = `${Math.round(endTime - startTime)}ms`;
-        
-    } catch (error) {
-        console.error('Recognition error:', error);
-    } finally {
-        isProcessing = false;
+
+        return true;
     }
+
+    const jobs = [captureAndSend(video, 'A')];
+    if (video2) jobs.push(captureAndSend(video2, 'B'));
+    await Promise.all(jobs);
 }
 
 // Update recognition results
@@ -1387,17 +1993,17 @@ async function updateRecognitionResults(faces) {
     // Mark attendance for recognized faces
     for (const face of faces) {
         if (face.name !== 'Unknown' && face.id_number && face.id_number !== 'N/A') {
-            // Use await to ensure completion
-            const result = await markAttendance(
+            markAttendance(
                 face.id_number, 
                 face.name, 
                 face.section || selectedSection
-            );
-            
-            // Log the result for debugging
-            if (result.reason === 'api_error' || result.reason === 'network_error') {
-                console.error(`Attendance failed for ${face.name}:`, result.message);
-            }
+            ).then(result => {
+                if (result.reason === 'api_error' || result.reason === 'network_error') {
+                    console.error(`Attendance failed for ${face.name}:`, result.message);
+                }
+            }).catch(err => {
+                console.error(`Attendance exception for ${face.name}:`, err);
+            });
         }
     }
     // ========== END OF ATTENDANCE CODE ==========
@@ -1505,6 +2111,10 @@ function startRecognition() {
         lastFrameTime = performance.now();
         requestAnimationLoop();
     }
+    // Start continuous render loop (independent of recognition)
+    if (!renderAnimationId) {
+        startRenderLoop();
+    }
 }
 
 function stopRecognition() {
@@ -1513,12 +2123,115 @@ function stopRecognition() {
         cancelAnimationFrame(animationFrameId);
         animationFrameId = null;
     }
+    // Stop render loop
+    if (renderAnimationId) {
+        cancelAnimationFrame(renderAnimationId);
+        renderAnimationId = null;
+    }
     
     // Close WebSocket if connected
     if (ws && wsConnected) {
         ws.close();
         ws = null;
         wsConnected = false;
+    }
+}
+
+// Continuous render loop: draws overlays at display rate (approx 60fps)
+function startRenderLoop() {
+    function renderFrame() {
+        try {
+            if (video && overlay) {
+                const facesA = smoothFacesForRender(lastResultsA || [], smoothedFacesA);
+                drawRecognitionResults(facesA, null, overlay, video, lastSourceFrameSizeA);
+            }
+            if (video2 && overlay2) {
+                const facesB = smoothFacesForRender(lastResultsB || [], smoothedFacesB);
+                drawRecognitionResults(facesB, null, overlay2, video2, lastSourceFrameSizeB);
+            }
+        } catch (err) {
+            console.error('Render loop error:', err);
+        }
+        renderAnimationId = requestAnimationFrame(renderFrame);
+    }
+    renderAnimationId = requestAnimationFrame(renderFrame);
+}
+
+function getAdaptiveAiInputMaxSide() {
+    // Keep backend AI side proportional to current transport quality while bounded.
+    return Math.max(960, Math.min(1400, Math.round(wsCurrentMaxFrameSide * 0.85)));
+}
+
+function applyRecognitionResultForCamera(camera, faces, frameSize) {
+    const cam = camera === 'B' ? 'B' : 'A';
+    const now = performance.now();
+    const hasFaces = Array.isArray(faces) && faces.length > 0;
+
+    if (hasFaces) {
+        if (cam === 'B') {
+            lastResultsB = faces;
+            lastSourceFrameSizeB = frameSize || lastSourceFrameSizeB;
+        } else {
+            lastResultsA = faces;
+            lastSourceFrameSizeA = frameSize || lastSourceFrameSizeA;
+        }
+        lastNonEmptyResultAtByCamera[cam] = now;
+        return;
+    }
+
+    const lastSeen = lastNonEmptyResultAtByCamera[cam] || 0;
+    if (lastSeen && (now - lastSeen) < RESULT_HOLD_MS) {
+        return;
+    }
+
+    if (cam === 'B') {
+        lastResultsB = [];
+        lastSourceFrameSizeB = frameSize || lastSourceFrameSizeB;
+    } else {
+        lastResultsA = [];
+        lastSourceFrameSizeA = frameSize || lastSourceFrameSizeA;
+    }
+}
+
+function sendWebSocketConfig(force = false) {
+    if (!ws || !wsConnected) return;
+
+    const aiInputMaxSide = getAdaptiveAiInputMaxSide();
+    if (!force && wsLastConfigAiInputMaxSide === aiInputMaxSide) {
+        return;
+    }
+
+    ws.send(JSON.stringify({
+        type: 'config',
+        session_id_A: sessionIdA,
+        session_id_B: sessionIdB,
+        section: selectedSection,
+        enable_hand_detection: enableHandDetection,
+        enable_tracking: enableTracking,
+        ai_input_max_side: aiInputMaxSide
+    }));
+
+    wsLastConfigAiInputMaxSide = aiInputMaxSide;
+}
+
+async function tryBoostTrackResolution(stream, label = 'camera') {
+    try {
+        const track = stream && stream.getVideoTracks ? stream.getVideoTracks()[0] : null;
+        if (!track || typeof track.getCapabilities !== 'function') {
+            return;
+        }
+
+        const caps = track.getCapabilities();
+        const targetWidth = Math.min(3840, (caps.width && caps.width.max) || 1920);
+        const targetHeight = Math.min(2160, (caps.height && caps.height.max) || 1080);
+
+        await track.applyConstraints({
+            width: { ideal: targetWidth },
+            height: { ideal: targetHeight },
+            frameRate: { ideal: 30, max: 30 }
+        });
+    } catch (error) {
+        console.warn(`[Camera] Could not boost ${label} resolution:`, error);
     }
 }
 
@@ -1576,13 +2289,7 @@ function connectWebSocket() {
             wsReconnectAttempts = 0;
             
             // Send initial configuration
-            ws.send(JSON.stringify({
-                type: 'config',
-                session_id: sessionId,
-                section: selectedSection,
-                enable_hand_detection: enableHandDetection,
-                enable_tracking: enableTracking
-            }));
+            sendWebSocketConfig(true);
             
             // Update UI
             updateConnectionStatus(true);
@@ -1629,81 +2336,180 @@ function connectWebSocket() {
 
 // Send frame via WebSocket
 function sendFrameViaWebSocket() {
-    if (!ws || !wsConnected || isProcessing) return;
-    
-    isProcessing = true;
-    
-    try {
-        // Capture frame
-        const canvas = document.createElement('canvas');
-        canvas.width = video.videoWidth;
-        canvas.height = video.videoHeight;
-        const ctx = canvas.getContext('2d');
-        
-        // Draw video frame to canvas (mirror it back to normal)
-        ctx.scale(-1, 1);
-        ctx.drawImage(video, 0, 0, -canvas.width, canvas.height);
-        
-        // Convert to base64 with lower quality for faster transfer
-        const imageData = canvas.toDataURL('image/jpeg', 0.6);
-        
-        // Send frame data
-        ws.send(JSON.stringify({
-            type: 'frame',
-            image: imageData,
-            timestamp: Date.now()
-        }));
-        
-        trackingStats.totalFrames++;
-        
-    } catch (error) {
-        console.error('Error sending frame via WebSocket:', error);
-        isProcessing = false;
+    if (!ws || !wsConnected) return;
+
+    const getDownscaledDimensions = (srcW, srcH, maxSide = wsCurrentMaxFrameSide) => {
+        if (!srcW || !srcH) return { width: 0, height: 0 };
+        const largest = Math.max(srcW, srcH);
+        if (largest <= maxSide) return { width: srcW, height: srcH };
+        const scale = maxSide / largest;
+        return {
+            width: Math.max(1, Math.round(srcW * scale)),
+            height: Math.max(1, Math.round(srcH * scale))
+        };
+    };
+
+    // Send primary camera frame if available and not already processing
+    if (video && video.videoWidth && video.videoHeight && !isProcessingA) {
+        try {
+            isProcessingA = true;
+            if (!wsFrameCanvasA) {
+                wsFrameCanvasA = document.createElement('canvas');
+                wsFrameCtxA = wsFrameCanvasA.getContext('2d');
+            }
+            const dimsA = getDownscaledDimensions(video.videoWidth, video.videoHeight);
+            if (wsFrameCanvasA.width !== dimsA.width || wsFrameCanvasA.height !== dimsA.height) {
+                wsFrameCanvasA.width = dimsA.width;
+                wsFrameCanvasA.height = dimsA.height;
+            }
+            wsFrameCtxA.drawImage(video, 0, 0, wsFrameCanvasA.width, wsFrameCanvasA.height);
+            const imageDataA = wsFrameCanvasA.toDataURL('image/jpeg', wsCurrentJpegQuality);
+            wsLastSentAtByCamera.A = performance.now();
+            const frameSeqA = ++wsFrameSeqByCamera.A;
+
+            ws.send(JSON.stringify({ type: 'frame', image: imageDataA, timestamp: Date.now(), camera: 'A', frame_seq: frameSeqA }));
+            trackingStats.totalFrames++;
+        } catch (error) {
+            console.error('Error sending primary frame via WebSocket:', error);
+            isProcessingA = false;
+        }
+    }
+
+    // Send secondary camera frame if available and not already processing
+    if (video2 && video2.videoWidth && video2.videoHeight && !isProcessingB) {
+        try {
+            isProcessingB = true;
+            if (!wsFrameCanvasB) {
+                wsFrameCanvasB = document.createElement('canvas');
+                wsFrameCtxB = wsFrameCanvasB.getContext('2d');
+            }
+            const dimsB = getDownscaledDimensions(video2.videoWidth, video2.videoHeight);
+            if (wsFrameCanvasB.width !== dimsB.width || wsFrameCanvasB.height !== dimsB.height) {
+                wsFrameCanvasB.width = dimsB.width;
+                wsFrameCanvasB.height = dimsB.height;
+            }
+            // For secondary, assume not mirrored; draw normally
+            wsFrameCtxB.drawImage(video2, 0, 0, wsFrameCanvasB.width, wsFrameCanvasB.height);
+            const imageDataB = wsFrameCanvasB.toDataURL('image/jpeg', wsCurrentJpegQuality);
+            wsLastSentAtByCamera.B = performance.now();
+            const frameSeqB = ++wsFrameSeqByCamera.B;
+
+            ws.send(JSON.stringify({ type: 'frame', image: imageDataB, timestamp: Date.now(), camera: 'B', frame_seq: frameSeqB }));
+            trackingStats.totalFrames++;
+        } catch (error) {
+            console.error('Error sending secondary frame via WebSocket:', error);
+            isProcessingB = false;
+        }
+    }
+
+    // Update global processing flag
+    isProcessing = isProcessingA || isProcessingB;
+}
+
+function tuneWebSocketTransport(latencyMs) {
+    const now = performance.now();
+    if (now - wsAdaptiveLastTuneAt < WS_ADAPTIVE_TUNE_INTERVAL_MS) {
+        return;
+    }
+
+    const prevFrameSide = wsCurrentMaxFrameSide;
+
+    // High latency: reduce transport load to preserve responsiveness.
+    if (latencyMs > 320) {
+        if (WS_ADAPTIVE_FPS_ENABLED) {
+            targetFPS = Math.max(RECOGNITION_FPS_MIN, targetFPS - 1);
+        }
+        wsCurrentMaxFrameSide = Math.max(WS_FRAME_SIDE_MIN, wsCurrentMaxFrameSide - 80);
+        wsCurrentJpegQuality = Math.max(0.45, wsCurrentJpegQuality - 0.03);
+        wsAdaptiveLastTuneAt = now;
+        if (Math.abs(wsCurrentMaxFrameSide - prevFrameSide) >= 40) {
+            sendWebSocketConfig();
+        }
+        return;
+    }
+
+    // Low latency: safely improve visual detail and update rate.
+    if (latencyMs < 180 && !isProcessingA && !isProcessingB) {
+        if (WS_ADAPTIVE_FPS_ENABLED) {
+            targetFPS = Math.min(RECOGNITION_FPS_MAX, targetFPS + 1);
+        }
+        wsCurrentMaxFrameSide = Math.min(WS_FRAME_SIDE_MAX, wsCurrentMaxFrameSide + 80);
+        wsCurrentJpegQuality = Math.min(0.68, wsCurrentJpegQuality + 0.02);
+        wsAdaptiveLastTuneAt = now;
+        if (Math.abs(wsCurrentMaxFrameSide - prevFrameSide) >= 40) {
+            sendWebSocketConfig();
+        }
     }
 }
 
 // Handle WebSocket messages
 function handleWebSocketMessage(data) {
-    isProcessing = false;
-    
+    if ((data.camera === 'A' || data.camera === 'B') && data.type === 'recognition_result') {
+        const sentAt = wsLastSentAtByCamera[data.camera] || 0;
+        if (sentAt > 0) {
+            const sampleLatency = performance.now() - sentAt;
+            if (sampleLatency > 0 && sampleLatency < 5000) {
+                wsLatencyEMA = wsLatencyEMA ? (wsLatencyEMA * 0.8 + sampleLatency * 0.2) : sampleLatency;
+                tuneWebSocketTransport(wsLatencyEMA);
+                if (processingTimeEl) {
+                    processingTimeEl.textContent = `${Math.round(wsLatencyEMA)}ms`;
+                }
+            }
+        }
+    }
+
+    // Clear per-camera processing flags if specified
+    if (data.camera === 'A') isProcessingA = false;
+    if (data.camera === 'B') isProcessingB = false;
+    isProcessing = isProcessingA || isProcessingB;
+
+    if (data.type === 'recognition_result' && (data.camera === 'A' || data.camera === 'B')) {
+        const camera = data.camera;
+        const frameSeq = Number(data.frame_seq);
+        if (Number.isFinite(frameSeq) && frameSeq > 0) {
+            if (frameSeq <= wsLastAppliedFrameSeqByCamera[camera]) {
+                return;
+            }
+            wsLastAppliedFrameSeqByCamera[camera] = frameSeq;
+        }
+    }
+
     if (data.type === 'recognition_result') {
         trackingStats.recognitionCalls++;
         lastRecognitionTime = new Date();
         lastRecognitionTimeEl.textContent = lastRecognitionTime.toLocaleTimeString();
-        
+
         // Update session ID if returned
         if (data.session_id && !sessionId) {
             sessionId = data.session_id;
             sessionIdEl.textContent = sessionId.substr(0, 12) + '...';
         }
-        
-        // Create canvas for drawing
-        const canvas = document.createElement('canvas');
-        canvas.width = video.videoWidth;
-        canvas.height = video.videoHeight;
-        
-        updateRecognitionResults(data.faces || []);
-        drawRecognitionResults(data.faces || [], canvas);
-        
+
+        // Apply per-camera result with short hold to avoid track flicker.
+        applyRecognitionResultForCamera(data.camera, data.faces || [], data.frame_size || null);
+
+        const combined = ([]).concat(lastResultsA || [], lastResultsB || []);
+        updateRecognitionResults(combined);
+        updateTrackingStats(combined);
+
         // Update optimization statistics
         if (data.optimization_stats) {
             const opt = data.optimization_stats;
             trackingStats.optimizationRate = opt.optimization_rate || 0;
-            
+
             const optRate = Math.round(opt.optimization_rate);
             const savedCalls = opt.total_faces - opt.recognized_count;
-            
+
             if (opt.total_faces > 0) {
                 searchSpeed.innerHTML = `
                     <i class="fas fa-bolt me-1"></i>
                     <i class="fas fa-wifi me-1"></i>
                     WS Optimization: ${optRate}% (Saved ${savedCalls} calls)
                 `;
-                
+
                 recognitionCountEl.textContent = opt.recognized_count;
                 optimizationRateEl.textContent = `${optRate}%`;
-                
-                // Color code based on optimization rate
+
                 if (optRate > 80) {
                     optimizationRateEl.className = 'optimization-badge';
                 } else if (optRate > 50) {
@@ -1713,21 +2519,14 @@ function handleWebSocketMessage(data) {
                 }
             }
         }
-        
-        // Update tracking stats
-        updateTrackingStats(data.faces || []);
-        
-        // Check for hand raise modal
+
+        // Check for hand raise modal on this camera's faces
         if (data.faces && data.faces.length > 0) {
             for (let face of data.faces) {
                 if (face.modal_info && face.modal_info.modal_active) {
                     const modalInfo = face.modal_info;
-                    
                     if (modalInfo.track_id !== currentModalTrackId && enableHandDetection) {
                         console.log('Hand raise detected for track:', modalInfo.track_id);
-                        
-                        // Face image will be captured from video in showHandRaiseModal
-                        // via captureFaceImageFromVideo function
                         showHandRaiseModal(modalInfo, null);
                         break;
                     }
@@ -1770,6 +2569,20 @@ function updateConnectionStatus(connected) {
 // END WEBSOCKET FUNCTIONS
 // ===================================================================
 
+function clearOverlayCanvas(canvasEl) {
+    if (!canvasEl) return;
+    const ctx = canvasEl.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, canvasEl.width || 0, canvasEl.height || 0);
+}
+
+function clearAllOverlays() {
+    clearOverlayCanvas(overlay);
+    clearOverlayCanvas(overlay2);
+    clearOverlayCanvas(overlayHands);
+    clearOverlayCanvas(overlayHands2);
+}
+
 
 // Reset recognition results
 function resetRecognitionResults() {
@@ -1785,9 +2598,11 @@ function resetRecognitionResults() {
         </div>
     `;
     
-    // Clear canvas
-    const ctx = overlay.getContext('2d');
-    ctx.clearRect(0, 0, overlay.width, overlay.height);
+    // Clear all drawing layers to avoid stale overlap between face and hand overlays.
+    clearAllOverlays();
+
+    smoothedFacesA.clear();
+    smoothedFacesB.clear();
 }
 
 // ===================================================================
@@ -1799,18 +2614,18 @@ function resetRecognitionResults() {
 // See drawHandsOnOverlay() in MEDIAPIPE HANDS INITIALIZATION section
 
 // Draw results on canvas
-function drawRecognitionResults(faces, originalCanvas = null) {
-    const ctx = overlay.getContext('2d');
+function drawRecognitionResults(faces, originalCanvas = null, targetOverlay = null, targetVideo = null, sourceFrameSize = null) {
+    const useOverlay = targetOverlay || overlay;
+    const useVideo = targetVideo || video;
+    const ctx = useOverlay.getContext('2d');
     
-    // Clear previous drawings
-    ctx.clearRect(0, 0, overlay.width, overlay.height);
-    
+    // Clear previous drawings using target overlay dimensions
+    ctx.clearRect(0, 0, useOverlay.width || 0, useOverlay.height || 0);
+
     // Reset transform
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    
-    // Mirror the canvas to match video
-    ctx.scale(-1, 1);
-    ctx.translate(-overlay.width, 0);
+
+    // Draw without mirroring so overlays match real left/right movement.
     
     // Draw debug mode indicator
     if (debugMode) {
@@ -1821,64 +2636,7 @@ function drawRecognitionResults(faces, originalCanvas = null) {
         ctx.fillText('DEBUG MODE', 20, 35);
     }
     
-    // Draw tracking info
-    ctx.font = 'bold 18px Arial';
-    const trackingText = enableTracking ? 'Face Tracking: ACTIVE' : 'Face Tracking: INACTIVE';
-    const trackingTextWidth = ctx.measureText(trackingText).width;
-    
-    ctx.fillStyle = enableTracking ? 'rgba(33, 150, 243, 0.8)' : 'rgba(158, 158, 158, 0.8)';
-    ctx.fillRect(overlay.width - trackingTextWidth - 30, 10, trackingTextWidth + 20, 40);
-    
-    ctx.fillStyle = 'white';
-    ctx.fillText(trackingText, overlay.width - trackingTextWidth - 20, 35);
-    
-    // Draw hand detection status
-    if (enableHandDetection) {
-        ctx.font = 'bold 16px Arial';
-        const handText = 'Hand Detection: ACTIVE';
-        const handTextWidth = ctx.measureText(handText).width;
-        
-        ctx.fillStyle = 'rgba(156, 39, 176, 0.8)';
-        ctx.fillRect(overlay.width - handTextWidth - 30, 60, handTextWidth + 20, 35);
-        
-        ctx.fillStyle = 'white';
-        ctx.fillText(handText, overlay.width - handTextWidth - 20, 82);
-    }
-    
-    // Draw section info
-    ctx.font = 'bold 16px Arial';
-    const sectionText = selectedSection ? `Section: ${selectedSection}` : 'All Sections';
-    const sectionTextWidth = ctx.measureText(sectionText).width;
-    
-    ctx.fillStyle = 'rgba(102, 126, 234, 0.8)';
-    ctx.fillRect(10, 60, sectionTextWidth + 20, 35);
-    
-    ctx.fillStyle = 'white';
-    ctx.fillText(sectionText, 20, 82);
-    
-    // Draw hand count if available
-    if (trackingStats.handCount > 0) {
-        ctx.font = 'bold 16px Arial';
-        const handCountText = `Hands: ${trackingStats.handCount}`;
-        const handCountWidth = ctx.measureText(handCountText).width;
-        
-        ctx.fillStyle = 'rgba(156, 39, 176, 0.8)';
-        ctx.fillRect(10, 105, handCountWidth + 20, 35);
-        
-        ctx.fillStyle = 'white';
-        ctx.fillText(handCountText, 20, 127);
-    }
-    
-    // Draw attendance status
-    ctx.font = 'bold 16px Arial';
-    const attendanceText = attendanceToggle ? 'Attendance: ON' : 'Attendance: OFF';
-    const attendanceWidth = ctx.measureText(attendanceText).width;
-    
-    ctx.fillStyle = attendanceToggle ? 'rgba(76, 175, 80, 0.8)' : 'rgba(158, 158, 158, 0.8)';
-    ctx.fillRect(overlay.width - attendanceWidth - 30, 105, attendanceWidth + 20, 35);
-    
-    ctx.fillStyle = 'white';
-    ctx.fillText(attendanceText, overlay.width - attendanceWidth - 20, 127);
+    // Status banners for tracking/hand/attendance/section are intentionally hidden.
     
     // Draw marked attendance count
     if (attendanceToggle && markedAttendance.size > 0) {
@@ -1893,8 +2651,19 @@ function drawRecognitionResults(faces, originalCanvas = null) {
         ctx.fillText(markedText, 20, 170);
     }
     
+    // Scale from backend source frame pixels to overlay display pixels.
+    const srcW = Number(sourceFrameSize && sourceFrameSize.width) || (useVideo && useVideo.videoWidth) || useOverlay.width;
+    const srcH = Number(sourceFrameSize && sourceFrameSize.height) || (useVideo && useVideo.videoHeight) || useOverlay.height;
+    const scaleX = srcW ? (useOverlay.width / srcW) : 1;
+    const scaleY = srcH ? (useOverlay.height / srcH) : 1;
+
     faces.forEach(face => {
-        const [x1, y1, x2, y2] = face.bbox;
+        // Backend bbox coordinates are in source frame pixels; scale to overlay pixels
+        let [x1, y1, x2, y2] = face.bbox;
+        x1 = Math.round(x1 * scaleX);
+        y1 = Math.round(y1 * scaleY);
+        x2 = Math.round(x2 * scaleX);
+        y2 = Math.round(y2 * scaleY);
         const isUnknown = face.name === 'Unknown';
         const isTracked = face.tracked;
         const trackId = face.track_id;
@@ -1918,7 +2687,7 @@ function drawRecognitionResults(faces, originalCanvas = null) {
         
         // Draw bounding box
         ctx.strokeStyle = boxColor;
-        ctx.lineWidth = hasModal ? 5 : (isTracked ? 4 : 3);
+        ctx.lineWidth = hasModal ? 3 : (isTracked ? 2.5 : 2);
         ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
         
         // Build label with name and ID
@@ -1980,12 +2749,14 @@ function drawRecognitionResults(faces, originalCanvas = null) {
             ctx.fillText(`✋ Hand Raised`, x1 + 8, y1 + infoYOffset);
         }
         
-        // Draw landmarks if enabled
+        // Draw landmarks if enabled (scale landmarks to overlay)
         if (showLandmarksCheck.checked && face.landmarks) {
             ctx.fillStyle = '#ffaa00';
             face.landmarks.forEach(point => {
+                const lx = Math.round(point[0] * scaleX);
+                const ly = Math.round(point[1] * scaleY);
                 ctx.beginPath();
-                ctx.arc(point[0], point[1], 4, 0, Math.PI * 2);
+                ctx.arc(lx, ly, 4, 0, Math.PI * 2);
                 ctx.fill();
             });
         }
@@ -2025,7 +2796,7 @@ function drawRecognitionResults(faces, originalCanvas = null) {
             const detectionTop = Math.max(0, y1 - faceHeight * heightMultiplier);
             const detectionBottom = y1 + faceHeight * 0.5; // Increased from 0.3
             const detectionLeft = Math.max(0, x1 - faceWidth * widthMultiplier);
-            const detectionRight = Math.min(overlay.width, x2 + faceWidth * widthMultiplier);
+            const detectionRight = Math.min(useOverlay.width, x2 + faceWidth * widthMultiplier);
             
             ctx.strokeRect(detectionLeft, detectionTop, detectionRight - detectionLeft, detectionBottom - detectionTop);
             
@@ -2039,11 +2810,6 @@ function drawRecognitionResults(faces, originalCanvas = null) {
         }
     });
     
-    // Draw hands on overlay if enabled and available
-    if (enableHandDetection && showHandLandmarks && detectedHands.length > 0) {
-        drawHandsOnOverlay(ctx);
-    }
-    
     // Reset transform for next frame
     ctx.setTransform(1, 0, 0, 1, 0, 0);
 }
@@ -2055,12 +2821,16 @@ function drawRecognitionResults(faces, originalCanvas = null) {
 // Show hand raise modal
 function showHandRaiseModal(modalInfo, faceImageData = null) {
     // Only show if we don't already have a modal active and hand detection is enabled
-    if (currentModalTrackId || !enableHandDetection) {
+    if (currentModalTrackId || isHandRaiseModalVisible() || !enableHandDetection) {
         console.log('Modal already active or hand detection disabled');
         return;
     }
     
     currentModalTrackId = modalInfo.track_id;
+    currentModalSessionId =
+        modalInfo.modal_session_id ||
+        (modalInfo.camera === 'B' ? sessionIdB : sessionIdA) ||
+        sessionId;
     
     // Update modal content
     document.getElementById('modalPersonName').textContent = modalInfo.person_name || 'Unknown';
@@ -2098,22 +2868,26 @@ function showHandRaiseModal(modalInfo, faceImageData = null) {
 }
 
 // Helper function to capture face image from video
-function captureFaceImageFromVideo(modalInfo) {
+function captureFaceImageFromVideo(modalInfo, videoEl = null) {
+    // Determine which video element to use (respect camera id if provided)
+    let srcVideo = videoEl || video;
+    if (modalInfo && modalInfo.camera === 'B' && video2) srcVideo = video2;
+
     // Check if video is ready
-    if (!video || video.readyState !== 4 || !video.videoWidth || video.videoWidth <= 0) {
+    if (!srcVideo || srcVideo.readyState !== 4 || !srcVideo.videoWidth || srcVideo.videoWidth <= 0) {
         console.log('Video not ready for capture');
         return null;
     }
     
     // Create canvas with video dimensions
     const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
+    canvas.width = srcVideo.videoWidth;
+    canvas.height = srcVideo.videoHeight;
     const ctx = canvas.getContext('2d');
     
     try {
         // Draw current video frame (NO mirror transform for face capture)
-        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        ctx.drawImage(srcVideo, 0, 0, canvas.width, canvas.height);
         
         // Get face bounding box from modal info
         let faceBbox = modalInfo.face_bbox;
@@ -2215,6 +2989,8 @@ function testModal() {
 function resetModal() {
     if (modalTimer) clearInterval(modalTimer);
     currentModalTrackId = null;
+    currentModalSessionId = null;
+    isSavingPoints = false;
     modalCountdown = 5;
     
     // Reset modal content
@@ -2228,14 +3004,33 @@ function resetModal() {
 
 // Acknowledge hand raise and save points
 async function acknowledgeHandRaise() {
+    if (isSavingPoints) {
+        return;
+    }
+
     try {
         const studentId = document.getElementById("modalPersonId").textContent.trim();
         const subject = document.getElementById("currentSubject").textContent.trim();
-        const points = document.getElementById("modalPointsInput").value;
+        const pointsInput = document.getElementById("modalPointsInput");
+        const parsedPoints = parseInt(pointsInput?.value, 10);
+        const points = Number.isFinite(parsedPoints) ? Math.min(100, Math.max(0, parsedPoints)) : NaN;
+
+        if (!Number.isFinite(points)) {
+            showNotification("Please enter valid points from 0 to 100.", "error");
+            if (pointsInput) pointsInput.focus();
+            return;
+        }
+        if (pointsInput) pointsInput.value = String(points);
+
+        isSavingPoints = true;
+        const acknowledgeBtn = document.getElementById('modalAcknowledgeBtn');
+        if (acknowledgeBtn) acknowledgeBtn.disabled = true;
 
         if (!studentId || studentId === "N/A") {
             alert("This person is not saved in the face embeddings. Please give points manually.");
             showStudentsListModal();
+            isSavingPoints = false;
+            if (acknowledgeBtn) acknowledgeBtn.disabled = false;
             return;
             
         }
@@ -2270,15 +3065,11 @@ async function acknowledgeHandRaise() {
             `Points awarded successfully! ${result.points_awarded || points} points saved for ${studentId}`,
             "success"
         );
-        
-        // Play success sound
-        playSuccessSound();
 
-        // Show confetti effect
-        showConfettiEffect();
+        loadLiveRecitationPoints();
         
         // Close modal
-        if (currentModalTrackId && sessionId) {
+        if (currentModalTrackId) {
             closeModalOnServer();
         }
 
@@ -2287,17 +3078,26 @@ async function acknowledgeHandRaise() {
     } catch (err) {
         console.error("❌ Error sending points:", err);
         showNotification("An error occurred while saving points.", "error");
+    } finally {
+        isSavingPoints = false;
+        const acknowledgeBtn = document.getElementById('modalAcknowledgeBtn');
+        if (acknowledgeBtn) acknowledgeBtn.disabled = false;
     }
 }
 
 // Close modal on server
 async function closeModalOnServer() {
     try {
+        const effectiveSessionId = currentModalSessionId || sessionId;
+        if (!effectiveSessionId || !currentModalTrackId) {
+            return;
+        }
+
         const response = await fetch('/api/close_modal', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-                session_id: sessionId,
+                session_id: effectiveSessionId,
                 track_id: currentModalTrackId
             })
         });
@@ -2556,9 +3356,9 @@ function initializeVoiceRecognition() {
         updateVoiceStatus('inactive');
         
         // Restart recognition if modal is still open and no blocking error occurred
-        if (modal && modal._isShown && !voiceRecognitionBlocked) {
+        if (isHandRaiseModalVisible() && !voiceRecognitionBlocked) {
             setTimeout(() => {
-                if (speechRecognition && !isListening && modal && modal._isShown && !voiceRecognitionBlocked) {
+                if (speechRecognition && !isListening && isHandRaiseModalVisible() && !voiceRecognitionBlocked) {
                     try {
                         speechRecognition.start();
                         console.log('Voice recognition auto-restarted');
@@ -2603,7 +3403,7 @@ function initializeVoiceRecognition() {
         } else {
             // Only auto-restart for transient errors
             setTimeout(() => {
-                if (modal && modal._isShown && speechRecognition && !isListening && !voiceRecognitionBlocked) {
+                if (isHandRaiseModalVisible() && speechRecognition && !isListening && !voiceRecognitionBlocked) {
                     try {
                         speechRecognition.start();
                         console.log('Voice recognition restarted after transient error');
@@ -2620,7 +3420,7 @@ function initializeVoiceRecognition() {
 
 // Process voice commands
 function processVoiceCommand(command) {
-    if (!modal || !modal._isShown) {
+    if (!isHandRaiseModalVisible()) {
         console.log('Modal not active - ignoring voice command');
         return;
     }
@@ -2688,6 +3488,9 @@ function processVoiceCommand(command) {
         const decrement = decrementMatch ? parseInt(decrementMatch[1]) : 5;
         points = Math.max(0, currentValue - decrement);
     }
+
+    const pointsPhrase = /\bpoints?\b/.test(command);
+    const hasActionVerb = /(increase|increment|decrease|decrement|subtract|minus|add|plus|clear|reset|save|submit|award|cancel|close|dismiss)/.test(command);
     
     // Check for save/submit commands
     if (command.includes('save') || command.includes('submit') || command.includes('award')) {
@@ -2723,6 +3526,12 @@ function processVoiceCommand(command) {
         
         // Play feedback sound
         playVoiceCommandSound();
+
+        // Auto-save direct phrases like "10 points".
+        if (pointsPhrase && !hasActionVerb) {
+            showVoiceFeedback(`Awarding ${points} points...`, 'success');
+            acknowledgeHandRaise();
+        }
     } else {
         // No valid points command found
         console.log('No valid points command detected');
@@ -3498,7 +4307,7 @@ function setupModalVoiceRecognitionListeners(modalElement) {
     });
     
     document.addEventListener('keydown', function(e) {
-        if (modal && modal._isShown && e.ctrlKey && e.code === 'Space') {
+        if (isHandRaiseModalVisible() && e.ctrlKey && e.code === 'Space') {
             e.preventDefault();
             if (isListening) {
                 stopVoiceRecognition();
@@ -3906,7 +4715,8 @@ window.AcknowledgeStudentDetails = function(studentId) {
         }
     }
     // close studentlist modal if open
-    if (studentsListModal && studentsListModal._isShown) {
+    const studentsListElement = document.getElementById('studentsListModal');
+    if (studentsListElement && studentsListElement.classList.contains('show')) {
         studentsListModal.hide();
     }
     // Show modal

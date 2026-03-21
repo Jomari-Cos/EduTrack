@@ -4,7 +4,7 @@ from flask_migrate import Migrate
 from tabulate import tabulate  # pip install tabulate
 from werkzeug.security import generate_password_hash, check_password_hash
 from datetime import datetime
-from sqlalchemy import func
+from sqlalchemy import func, inspect, text
 import json
 import os
 
@@ -13,6 +13,26 @@ import os
 # -----------------------------
 db = SQLAlchemy()
 migrate = Migrate()
+
+
+def ensure_student_archive_columns():
+    """Ensure legacy databases have student archive columns used by the model."""
+    try:
+        inspector = inspect(db.engine)
+        columns = {col["name"] for col in inspector.get_columns("student")}
+        statements = []
+
+        if "is_archived" not in columns:
+            statements.append("ALTER TABLE student ADD COLUMN is_archived BOOLEAN NOT NULL DEFAULT 0")
+        if "archived_at" not in columns:
+            statements.append("ALTER TABLE student ADD COLUMN archived_at DATETIME NULL")
+
+        if statements:
+            with db.engine.begin() as conn:
+                for stmt in statements:
+                    conn.execute(text(stmt))
+    except Exception as exc:
+        print(f"Warning: failed to ensure student archive columns: {exc}")
 
 
 # ====================================================
@@ -27,15 +47,22 @@ class Student(db.Model):
     email = db.Column(db.String(120), unique=True, nullable=False)
     date_of_birth = db.Column(db.Date, nullable=False)
     gender = db.Column(db.String(10), nullable=False)
+    college = db.Column(db.String(120), nullable=False, default="College of Engineering")
+    department = db.Column(db.String(120), nullable=False, default="Computer Engineering")
     grade_level = db.Column(db.String(20), nullable=False)
     section = db.Column(db.String(50), nullable=False)
     contact_info = db.Column(db.String(20), nullable=True)
     guardian_name = db.Column(db.String(100), nullable=False)
     guardian_contact = db.Column(db.String(20), nullable=False)
     image = db.Column(db.String(200), nullable=True)  # path or filename
+    is_archived = db.Column(db.Boolean, nullable=False, default=False)
+    archived_at = db.Column(db.DateTime, nullable=True)
 
     def __repr__(self):
-        return f"<Student {self.first_name} {self.last_name} - Grade {self.grade_level} {self.section}>"
+        return (
+            f"<Student {self.first_name} {self.last_name} - "
+            f"{self.college}/{self.department} {self.grade_level} {self.section}>"
+        )
 
     @property
     def name(self):
@@ -139,6 +166,26 @@ class Teacher(db.Model):
     # -----------------------------
     def __repr__(self):
         return f"<Teacher {self.name} ({self.teacher_id})>"
+
+
+class TeacherFormulaSettings(db.Model):
+    __tablename__ = "teacher_formula_settings"
+
+    id = db.Column(db.Integer, primary_key=True)
+    teacher_id = db.Column(db.String(50), db.ForeignKey("teachers.teacher_id"), unique=True, nullable=False)
+    recitation_formula = db.Column(db.Text, default="raw_average", nullable=False)
+    attendance_formula = db.Column(
+        db.Text,
+        default="(present_count + 0.5 * late_count) / max(total_days, 1) * 100",
+        nullable=False,
+    )
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    teacher = db.relationship("Teacher", backref=db.backref("formula_settings", uselist=False))
+
+    def __repr__(self):
+        return f"<TeacherFormulaSettings {self.teacher_id}>"
 
 
 
@@ -279,6 +326,180 @@ class SystemSettings(db.Model):
         return f"<SystemSettings {self.school_name} - {self.academic_year}>"
 
 
+class SystemFormulaSettings(db.Model):
+    __tablename__ = "system_formula_settings"
+
+    id = db.Column(db.Integer, primary_key=True)
+    recitation_formula = db.Column(db.Text, default="raw_average", nullable=False)
+    attendance_formula = db.Column(
+        db.Text,
+        default="(present_count + 0.5 * late_count) / max(total_days, 1) * 100",
+        nullable=False,
+    )
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    def __repr__(self):
+        return "<SystemFormulaSettings>"
+
+
+class CollegeCampusSettings(db.Model):
+    __tablename__ = "college_campus_settings"
+
+    id = db.Column(db.Integer, primary_key=True)
+    campus_name = db.Column(
+        db.String(255),
+        default="Rizal Technological University - Pasig Campus",
+        nullable=False,
+    )
+    hierarchy_json = db.Column(db.Text, nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    DEFAULT_HIERARCHY = {
+        "campus_name": "Rizal Technological University - Pasig Campus",
+        "colleges": [
+            {
+                "name": "College of Engineering",
+                "departments": [
+                    {
+                        "name": "Civil Engineering",
+                        "years": [
+                            {
+                                "name": "1st Year",
+                                "sections": ["A", "E", "P"],
+                                "subjects": ["Engineering Mathematics 1", "NSTP 1", "Physics for Engineers"],
+                            },
+                            {
+                                "name": "2nd Year",
+                                "sections": ["A", "E", "P"],
+                                "subjects": ["Engineering Mathematics 2", "Statics of Rigid Bodies", "CAD Fundamentals"],
+                            },
+                            {
+                                "name": "3rd Year",
+                                "sections": ["A", "E", "P"],
+                                "subjects": ["Structural Theory", "Hydraulics", "Transportation Engineering"],
+                            },
+                            {
+                                "name": "4th Year",
+                                "sections": ["A", "E", "P"],
+                                "subjects": ["Capstone Design", "Construction Management", "Engineering Ethics"],
+                            },
+                        ],
+                    },
+                    {
+                        "name": "Mechanical Engineering",
+                        "years": [
+                            {
+                                "name": "1st Year",
+                                "sections": ["A", "E", "P"],
+                                "subjects": ["Calculus 1", "Engineering Drawing", "Chemistry for Engineers"],
+                            },
+                            {
+                                "name": "2nd Year",
+                                "sections": ["A", "E", "P"],
+                                "subjects": ["Thermodynamics", "Mechanics of Materials", "Manufacturing Processes"],
+                            },
+                            {
+                                "name": "3rd Year",
+                                "sections": ["A", "E", "P"],
+                                "subjects": ["Fluid Mechanics", "Machine Design", "Heat Transfer"],
+                            },
+                            {
+                                "name": "4th Year",
+                                "sections": ["A", "E", "P"],
+                                "subjects": ["Plant Design", "Mechatronics", "Capstone Project"],
+                            },
+                        ],
+                    },
+                    {
+                        "name": "Computer Engineering",
+                        "years": [
+                            {
+                                "name": "1st Year",
+                                "sections": ["A", "E", "P"],
+                                "subjects": ["Programming Fundamentals", "Discrete Mathematics", "NSTP 1"],
+                            },
+                            {
+                                "name": "2nd Year",
+                                "sections": ["A", "E", "P"],
+                                "subjects": ["Data Structures", "Digital Logic Design", "Object-Oriented Programming"],
+                            },
+                            {
+                                "name": "3rd Year",
+                                "sections": ["A", "E", "P"],
+                                "subjects": ["Microprocessors", "Embedded Systems", "Operating Systems"],
+                            },
+                            {
+                                "name": "4th Year",
+                                "sections": ["A", "E", "P"],
+                                "subjects": ["Computer Networks", "Computer Architecture", "Capstone Design"],
+                            },
+                        ],
+                    },
+                ],
+            },
+            {
+                "name": "College of Accountancy",
+                "departments": [
+                    {
+                        "name": "Accountancy",
+                        "years": [
+                            {
+                                "name": "1st Year",
+                                "sections": ["A", "E", "P"],
+                                "subjects": ["Fundamentals of Accounting", "Business Mathematics", "NSTP 1"],
+                            },
+                            {
+                                "name": "2nd Year",
+                                "sections": ["A", "E", "P"],
+                                "subjects": ["Intermediate Accounting 1", "Taxation 1", "Business Law"],
+                            },
+                            {
+                                "name": "3rd Year",
+                                "sections": ["A", "E", "P"],
+                                "subjects": ["Cost Accounting", "Auditing Theory", "Taxation 2"],
+                            },
+                            {
+                                "name": "4th Year",
+                                "sections": ["A", "E", "P"],
+                                "subjects": ["Auditing Practice", "Strategic Management", "Capstone Research"],
+                            },
+                        ],
+                    }
+                ],
+            },
+        ],
+    }
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        if not self.hierarchy_json:
+            self.hierarchy_json = json.dumps(self.DEFAULT_HIERARCHY)
+
+    def get_hierarchy(self):
+        try:
+            data = json.loads(self.hierarchy_json)
+            if isinstance(data, dict) and isinstance(data.get("colleges"), list):
+                if not data.get("campus_name"):
+                    data["campus_name"] = self.campus_name
+                return data
+        except (TypeError, json.JSONDecodeError):
+            pass
+        return json.loads(json.dumps(self.DEFAULT_HIERARCHY))
+
+    def set_hierarchy(self, hierarchy):
+        if isinstance(hierarchy, dict) and isinstance(hierarchy.get("colleges"), list):
+            self.hierarchy_json = json.dumps(hierarchy)
+            if hierarchy.get("campus_name"):
+                self.campus_name = hierarchy["campus_name"]
+        else:
+            self.hierarchy_json = json.dumps(self.DEFAULT_HIERARCHY)
+
+    def __repr__(self):
+        return f"<CollegeCampusSettings {self.campus_name}>"
+
+
 # ====================================================
 # ANALYTICS HELPER (UPDATED WITH WEIGHTED SUBJECT SCORES)
 # ====================================================
@@ -295,6 +516,7 @@ def get_student_analytics(grade="", section="", subject="", score_weight=0.7, at
     Returns:
         List of student data with calculated metrics
     """
+    ensure_student_archive_columns()
     students_data = []
     
     # Build base query with filters
