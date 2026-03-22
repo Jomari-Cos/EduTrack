@@ -256,7 +256,7 @@ async function loadTopStudents(grade = "", section = "", subject = "") {
         container.innerHTML += `
             <div class="mb-4 text-center">
                 <h3 class="text-lg font-bold text-gray-800">${headerText}</h3>
-                <p class="text-sm text-gray-600">Recitation and attendance grades are shown separately</p>
+                <p class="text-sm text-gray-600">Ranked by total accumulated score points</p>
             </div>`;
 
         const getGradientBadge = (value) => {
@@ -273,6 +273,7 @@ async function loadTopStudents(grade = "", section = "", subject = "") {
             const rankEmoji = rankEmojis[rankIdx] || "";
             const recitationGrade = Number(student.recitation_grade ?? student.average_score ?? 0).toFixed(2);
             const attendanceGrade = Number(student.attendance_grade ?? student.attendance ?? 0).toFixed(2);
+            const totalPoints = Number(student.total_points ?? 0).toFixed(2);
 
             const hasPhoto = student.photo && student.photo.trim() !== "" && !student.photo.endsWith("default_avatar.png");
             const firstLetter = student.name.charAt(0).toUpperCase();
@@ -286,7 +287,7 @@ async function loadTopStudents(grade = "", section = "", subject = "") {
                     <div class="flex-1">
                         <p class="font-semibold text-gray-900 text-lg">${student.name}</p>
                         <p class="text-sm text-gray-600">
-                            <span class="font-medium">Recitation Grade: ${recitationGrade}%</span>
+                            <span class="font-medium">Total Points: ${totalPoints}</span>
                             ${student.subject && student.subject !== 'Overall' ? `<span class="text-gray-400 ml-2">• ${student.subject}</span>` : ''}
                         </p>
                         <p class="text-xs text-gray-500 mt-1">${student.college || "College of Engineering"} | ${student.department || "Computer Engineering"}</p>

@@ -25,6 +25,8 @@ let renderFPS = 60;
 let streamHealthInterval = null;
 let attendanceToggle = false; // ADDED
 let markedAttendance = new Set(); // ADDED - Track already marked attendance today
+const attendanceSyncCooldownMs = 15000;
+const attendanceLastRequestByKey = new Map();
 
 const preferredCam1StorageKey = 'preferredCam1DeviceId';
 const preferredCam2StorageKey = 'preferredCam2DeviceId';
@@ -509,8 +511,21 @@ function initializeApp() {
     enableHandDetectionCheck.addEventListener('change', toggleHandDetection);
     debugModeCheck.addEventListener('change', toggleDebugMode);
     sectionFilter.addEventListener('change', handleSectionChange);
+    const handleVideoReady = (event) => {
+        if (event && event.target) {
+            applyVideoContainerAspect(event.target);
+        }
+        resizeCanvasToVideo();
+    };
+
     video.addEventListener('resize', resizeCanvasToVideo);
-    video.addEventListener('loadeddata', resizeCanvasToVideo); // Ensure canvas resizes when video is ready
+    video.addEventListener('loadedmetadata', handleVideoReady);
+    video.addEventListener('loadeddata', handleVideoReady); // Ensure canvas resizes when video is ready
+    if (video2) {
+        video2.addEventListener('resize', resizeCanvasToVideo);
+        video2.addEventListener('loadedmetadata', handleVideoReady);
+        video2.addEventListener('loadeddata', handleVideoReady);
+    }
     window.addEventListener('resize', resizeCanvasToVideo);
     
     // ADDED: Attendance event listener
@@ -972,11 +987,14 @@ async function markAttendance(studentId, studentName, section) {
     const today = new Date().toISOString().split('T')[0];
     const attendanceKey = `${studentId}_${today}`;
     
-    // Skip if already marked today
-    if (markedAttendance.has(attendanceKey)) {
-        console.log(`Attendance already marked for ${studentName} today`);
-        return { success: true, reason: 'already_marked' };
+    // Keep syncing with server periodically so DB status remains accurate,
+    // but throttle repeated recognition calls for the same student/day.
+    const nowMs = Date.now();
+    const lastRequestMs = attendanceLastRequestByKey.get(attendanceKey) || 0;
+    if (nowMs - lastRequestMs < attendanceSyncCooldownMs) {
+        return { success: true, reason: 'cooldown' };
     }
+    attendanceLastRequestByKey.set(attendanceKey, nowMs);
     
     try {
         const response = await fetch('/api/mark_attendance', {
@@ -987,7 +1005,7 @@ async function markAttendance(studentId, studentName, section) {
                 student_name: studentName,
                 section: section,
                 date: today,
-                status: 'present'
+                status: 'Present'
             })
         });
         
@@ -1012,8 +1030,8 @@ async function markAttendance(studentId, studentName, section) {
                     }
                 }));
 
-            // Show notification with more info
-            showAttendanceNotification(studentName, true, result.message);
+            // Show toast notification when auto attendance is recorded.
+            showAutoAttendanceToast(studentName, result.status || 'Present', result.message || 'Recorded');
             
             return { 
                 success: true, 
@@ -1044,6 +1062,68 @@ async function markAttendance(studentId, studentName, section) {
             message: error.message 
         };
     }
+}
+
+function showAutoAttendanceToast(studentName, status = 'Present', message = '') {
+    let container = document.getElementById('autoAttendanceToastContainer');
+    if (!container) {
+        container = document.createElement('div');
+        container.id = 'autoAttendanceToastContainer';
+        container.style.cssText = [
+            'position: fixed',
+            'top: 82px',
+            'right: 20px',
+            'z-index: 10001',
+            'display: flex',
+            'flex-direction: column',
+            'gap: 10px',
+            'max-width: 360px'
+        ].join(';');
+        document.body.appendChild(container);
+    }
+
+    const toast = document.createElement('div');
+    toast.style.cssText = [
+        'background: linear-gradient(135deg, #16a34a, #15803d)',
+        'color: #fff',
+        'padding: 12px 14px',
+        'border-radius: 10px',
+        'box-shadow: 0 8px 20px rgba(0,0,0,0.22)',
+        'border-left: 4px solid #14532d',
+        'font-family: Segoe UI, Tahoma, sans-serif',
+        'font-size: 13px',
+        'opacity: 0',
+        'transform: translateX(20px)',
+        'transition: opacity 0.22s ease, transform 0.22s ease'
+    ].join(';');
+
+    toast.innerHTML = `
+        <div style="display:flex;align-items:flex-start;gap:10px;">
+            <i class="fas fa-user-check" style="margin-top:2px;font-size:16px;"></i>
+            <div style="flex:1;min-width:0;">
+                <div style="font-weight:600;line-height:1.2;">Auto Attendance Recorded</div>
+                <div style="opacity:.95;line-height:1.35;word-break:break-word;">${studentName} - ${status}</div>
+                ${message ? `<div style="opacity:.86;font-size:12px;margin-top:2px;">${message}</div>` : ''}
+            </div>
+        </div>
+    `;
+
+    container.prepend(toast);
+
+    requestAnimationFrame(() => {
+        toast.style.opacity = '1';
+        toast.style.transform = 'translateX(0)';
+    });
+
+    setTimeout(() => {
+        toast.style.opacity = '0';
+        toast.style.transform = 'translateX(20px)';
+        setTimeout(() => {
+            if (toast.parentNode) {
+                toast.remove();
+            }
+        }, 220);
+    }, 2500);
 }
 
 // Show attendance notification
@@ -1153,6 +1233,9 @@ function addAttendanceStatusIndicator() {
             <button onclick="showAttendanceSummary()" class="btn btn-sm btn-info">
                 <i class="fas fa-list"></i>
             </button>
+            <button onclick="showConsecutiveAbsenceNotifications()" class="btn btn-sm btn-warning" title="3 consecutive absents">
+                <i class="fas fa-bell"></i>
+            </button>
         </div>
     `;
     
@@ -1168,6 +1251,10 @@ async function showAttendanceSummary() {
         const result = await response.json();
         
         if (result.success) {
+            const statusSummary = result.status_summary || {};
+            const presentCount = Number(result.present_count ?? result.count ?? 0);
+            const totalCount = Number(result.total_count ?? (result.attendance_list || []).length);
+
             const modalHTML = `
                 <div class="modal fade" id="attendanceSummaryModal" tabindex="-1">
                     <div class="modal-dialog modal-xl" style="max-width: 1600px !important; width: 98% !important; margin: 1.75rem auto !important;">
@@ -1177,12 +1264,25 @@ async function showAttendanceSummary() {
                                     <i class="fas fa-clipboard-list me-2"></i>
                                     Today's Attendance Summary
                                 </h5>
+                                <button type="button" class="btn btn-success" style="padding: 0.6rem 1.5rem;" onclick="exportAttendance()">
+                                    <i class="fas fa-download me-2"></i>Export
+                                </button>
+                                <button id="notifyAbsenteesBtn" type="button" class="btn btn-warning" style="padding: 0.6rem 1.5rem; margin-left: 0.5rem;">
+                                    <i class="fas fa-bell me-2"></i>Notify Absentees
+                                </button>
                                 <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
                             </div>
                             <div class="modal-body" style="padding: 2rem; width: 100%;">
                                 <div class="alert alert-success" style="padding: 1.25rem; font-size: 1.1rem; border-radius: 8px;">
                                     <i class="fas fa-calendar-check me-2"></i>
-                                    Date: ${result.date} | Total Present: ${result.count}
+                                    Date: ${result.date} | Present: ${presentCount} / ${totalCount}
+                                </div>
+
+                                <div class="d-flex flex-wrap gap-2 mb-3">
+                                    <span class="badge bg-success">Present: ${Number(statusSummary.Present || 0)}</span>
+                                    <span class="badge bg-secondary">Absent: ${Number(statusSummary.Absent || 0)}</span>
+                                    <span class="badge bg-warning text-dark">Late: ${Number(statusSummary.Late || 0)}</span>
+                                    <span class="badge bg-info text-dark">Excused: ${Number(statusSummary.Excused || 0)}</span>
                                 </div>
                                 
                                 <div class="table-responsive" style="margin-top: 1.5rem; width: 100%;">
@@ -1196,6 +1296,7 @@ async function showAttendanceSummary() {
                                                 <th style="padding: 1rem;">Department</th>
                                                 <th style="padding: 1rem;">Level</th>
                                                 <th style="padding: 1rem;">Section</th>
+                                                <th style="padding: 1rem;">Status</th>
                                             </tr>
                                         </thead>
                                         <tbody style="font-size: 1rem;">
@@ -1209,9 +1310,17 @@ async function showAttendanceSummary() {
                                                         <td style="padding: 0.9rem;">${student.department || '-'}</td>
                                                         <td style="padding: 0.9rem;">${student.grade_level || '-'}</td>
                                                         <td style="padding: 0.9rem;"><span class="badge bg-secondary" style="font-size: 0.9rem; padding: 0.4rem 0.8rem;">${student.section}</span></td>
+                                                        <td style="padding: 0.9rem;">
+                                                            <span class="badge ${
+                                                                student.status === 'Present' ? 'bg-success' :
+                                                                student.status === 'Late' ? 'bg-warning text-dark' :
+                                                                student.status === 'Excused' ? 'bg-info text-dark' :
+                                                                'bg-secondary'
+                                                            }">${student.status || 'Absent'}</span>
+                                                        </td>
                                                     </tr>
                                                 `).join('') : 
-                                                `<tr><td colspan="7" class="text-center text-muted">No attendance records for today</td></tr>`
+                                                `<tr><td colspan="8" class="text-center text-muted">No attendance records for today</td></tr>`
                                             }
                                         </tbody>
                                     </table>
@@ -1219,9 +1328,7 @@ async function showAttendanceSummary() {
                             </div>
                             <div class="modal-footer" style="padding: 1.5rem;">
                                 <button type="button" class="btn btn-secondary" style="padding: 0.6rem 1.5rem;" data-bs-dismiss="modal">Close</button>
-                                <button type="button" class="btn btn-success" style="padding: 0.6rem 1.5rem;" onclick="exportAttendance()">
-                                    <i class="fas fa-download me-2"></i>Export
-                                </button>
+                               
                             </div>
                         </div>
                     </div>
@@ -1234,6 +1341,11 @@ async function showAttendanceSummary() {
             
             // Add modal to DOM
             document.body.insertAdjacentHTML('beforeend', modalHTML);
+
+            const notifyAbsenteesBtn = document.getElementById('notifyAbsenteesBtn');
+            if (notifyAbsenteesBtn) {
+                notifyAbsenteesBtn.addEventListener('click', showConsecutiveAbsenceNotifications);
+            }
             
             // Show modal
             const attendanceModal = new bootstrap.Modal(document.getElementById('attendanceSummaryModal'));
@@ -1242,6 +1354,96 @@ async function showAttendanceSummary() {
     } catch (error) {
         console.error('Error fetching attendance summary:', error);
         showNotification('Error loading attendance summary', 'error');
+    }
+}
+
+async function showConsecutiveAbsenceNotifications() {
+    try {
+        const response = await fetch('/api/consecutive_absentees?days=2');
+        const result = await response.json();
+
+        if (!result.success) {
+            throw new Error(result.message || 'Unable to load consecutive absentees');
+        }
+
+        const students = Array.isArray(result.students) ? result.students : [];
+        const twoDayCount = students.filter(student => Number(student.absence_streak || 0) === 2).length;
+        const threePlusCount = students.filter(student => Number(student.absence_streak || 0) >= 3).length;
+        const modalHTML = `
+            <div class="modal fade" id="consecutiveAbsenceModal" tabindex="-1">
+                <div class="modal-dialog modal-lg">
+                    <div class="modal-content" style="border-radius: 12px;">
+                        <div class="modal-header bg-warning text-dark">
+                            <h5 class="modal-title">
+                                <i class="fas fa-bell me-2"></i>
+                                Consecutive Absents Notification (2+ Days)
+                            </h5>
+                            <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                        </div>
+                        <div class="modal-body">
+                            <div class="alert alert-warning">
+                                <strong>Total Students:</strong> ${Number(result.count || 0)}
+                                <span class="ms-3"><i class="fas fa-exclamation-triangle text-warning me-1"></i>2 days: ${twoDayCount}</span>
+                                <span class="ms-3"><i class="fas fa-radiation text-danger me-1"></i>3+ days: ${threePlusCount}</span>
+                            </div>
+                            <div class="table-responsive">
+                                <table class="table table-hover align-middle">
+                                    <thead class="table-light">
+                                        <tr>
+                                            <th>#</th>
+                                            <th>Warning</th>
+                                            <th>Student Name</th>
+                                            <th>Student ID</th>
+                                            <th>Section</th>
+                                            <th>Absence Streak</th>
+                                            <th>Latest Absent Dates</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        ${students.length > 0
+                                            ? students.map((student, index) => `
+                                                <tr>
+                                                    <td>${index + 1}</td>
+                                                    <td>
+                                                        ${Number(student.absence_streak || 0) >= 3
+                                                            ? '<i class="fas fa-radiation text-danger" title="High risk: 3+ consecutive absences"></i>'
+                                                            : '<i class="fas fa-exclamation-triangle text-warning" title="Warning: 2 consecutive absences"></i>'
+                                                        }
+                                                    </td>
+                                                    <td>${student.name || '-'}</td>
+                                                    <td><span class="badge bg-secondary">${student.student_id || '-'}</span></td>
+                                                    <td>${student.section || '-'}</td>
+                                                    <td>
+                                                        <span class="badge ${Number(student.absence_streak || 0) >= 3 ? 'bg-danger' : 'bg-warning text-dark'}">
+                                                            ${Number(student.absence_streak || 0)} days
+                                                        </span>
+                                                    </td>
+                                                    <td>${Array.isArray(student.streak_dates) && student.streak_dates.length ? student.streak_dates.slice(0, 3).join(', ') : '-'}</td>
+                                                </tr>
+                                            `).join('')
+                                            : '<tr><td colspan="7" class="text-center text-muted">No students with 2 or more consecutive absences.</td></tr>'
+                                        }
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                        <div class="modal-footer">
+                            <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        `;
+
+        const existingModal = document.getElementById('consecutiveAbsenceModal');
+        if (existingModal) existingModal.remove();
+
+        document.body.insertAdjacentHTML('beforeend', modalHTML);
+        const absenceModal = new bootstrap.Modal(document.getElementById('consecutiveAbsenceModal'));
+        absenceModal.show();
+    } catch (error) {
+        console.error('Error fetching consecutive absentees:', error);
+        showNotification('Error loading consecutive absentees', 'error');
     }
 }
 
@@ -1258,7 +1460,7 @@ function exportAttendance() {
     if (table) {
         table.querySelectorAll('tr').forEach(row => {
             const cells = row.querySelectorAll('td');
-            if (cells.length >= 7) {
+            if (cells.length >= 8) {
                 const rowData = [
                     cells[0].textContent.trim(),
                     cells[1].textContent.trim(),
@@ -1267,6 +1469,7 @@ function exportAttendance() {
                     cells[4].textContent.trim(),
                     cells[5].textContent.trim(),
                     cells[6].querySelector('.badge')?.textContent?.trim() || cells[6].textContent.trim(),
+                    cells[7].querySelector('.badge')?.textContent?.trim() || cells[7].textContent.trim(),
                 ];
                 rows.push(rowData.map(csvEscape).join(','));
             }
@@ -1275,7 +1478,7 @@ function exportAttendance() {
     
     if (rows.length > 0) {
         const csvContent = "data:text/csv;charset=utf-8," 
-            + ["No.,Name,Student ID,College,Department,Level,Section", ...rows].join("\n");
+            + ["No.,Name,Student ID,College,Department,Level,Section,Status", ...rows].join("\n");
         
         const encodedUri = encodeURI(csvContent);
         const link = document.createElement("a");
@@ -1294,7 +1497,7 @@ async function testAttendanceAPI() {
         student_name: 'Test Student',
         section: 'Test Section',
         date: new Date().toISOString().split('T')[0],
-        status: 'present'
+        status: 'Present'
     };
     
     console.log('Testing attendance API with:', testData);
@@ -1646,38 +1849,61 @@ function stopCamera() {
     }
 }
 
+function applyVideoContainerAspect(videoEl) {
+    if (!videoEl || !videoEl.videoWidth || !videoEl.videoHeight) return;
+
+    const container = videoEl.closest('.video-container');
+    if (!container) return;
+
+    container.style.aspectRatio = `${videoEl.videoWidth} / ${videoEl.videoHeight}`;
+}
+
 function resizeCanvasToVideo() {
-    function resizeFor(videoEl, overlayEl) {
+    function resizeFor(videoEl, overlayEl, retryAttempt = 0) {
         if (!videoEl || !overlayEl) return;
-        if (videoEl.videoWidth && videoEl.videoHeight) {
-            const containerWidth = videoEl.clientWidth;
-            const containerHeight = videoEl.clientHeight;
-            const videoAspect = videoEl.videoWidth / videoEl.videoHeight;
-            const containerAspect = containerWidth / containerHeight;
 
-            let displayWidth, displayHeight, offsetX = 0, offsetY = 0;
+        applyVideoContainerAspect(videoEl);
 
-            if (containerAspect > videoAspect) {
-                displayHeight = containerHeight;
-                displayWidth = Math.round(displayHeight * videoAspect);
-                offsetX = Math.round((containerWidth - displayWidth) / 2);
-            } else {
-                displayWidth = containerWidth;
-                displayHeight = Math.round(displayWidth / videoAspect);
-                offsetY = Math.round((containerHeight - displayHeight) / 2);
+        const containerWidth = Math.round(videoEl.clientWidth || 0);
+        const containerHeight = Math.round(videoEl.clientHeight || 0);
+        const hasVideoDimensions = !!(videoEl.videoWidth && videoEl.videoHeight);
+
+        if (!hasVideoDimensions || !containerWidth || !containerHeight) {
+            // Video metadata can lag after stream start; retry briefly to avoid stale overlay size.
+            if (retryAttempt < 15) {
+                window.setTimeout(() => resizeFor(videoEl, overlayEl, retryAttempt + 1), 60);
             }
+            return;
+        }
 
-            overlayEl.style.left = `${offsetX}px`;
-            overlayEl.style.top = `${offsetY}px`;
-            overlayEl.style.width = `${displayWidth}px`;
-            overlayEl.style.height = `${displayHeight}px`;
+        const videoAspect = videoEl.videoWidth / videoEl.videoHeight;
+        const containerAspect = containerWidth / containerHeight;
 
-            overlayEl.width = displayWidth;
-            overlayEl.height = displayHeight;
+        let displayWidth;
+        let displayHeight;
+        let offsetX = 0;
+        let offsetY = 0;
 
-            console.log(`[Canvas] Resized overlay to display: ${displayWidth}x${displayHeight}, offset(${offsetX},${offsetY}), src:${videoEl.videoWidth}x${videoEl.videoHeight}`);
+        if (containerAspect > videoAspect) {
+            displayHeight = containerHeight;
+            displayWidth = Math.round(displayHeight * videoAspect);
+            offsetX = Math.round((containerWidth - displayWidth) / 2);
         } else {
-            console.warn('[Canvas] Cannot resize overlay - video dimensions not ready');
+            displayWidth = containerWidth;
+            displayHeight = Math.round(displayWidth / videoAspect);
+            offsetY = Math.round((containerHeight - displayHeight) / 2);
+        }
+
+        overlayEl.style.left = `${offsetX}px`;
+        overlayEl.style.top = `${offsetY}px`;
+        overlayEl.style.width = `${displayWidth}px`;
+        overlayEl.style.height = `${displayHeight}px`;
+
+        overlayEl.width = displayWidth;
+        overlayEl.height = displayHeight;
+
+        if (debugMode) {
+            console.log(`[Canvas] Resized overlay to display: ${displayWidth}x${displayHeight}, offset(${offsetX},${offsetY}), src:${videoEl.videoWidth}x${videoEl.videoHeight}`);
         }
     }
 
@@ -4388,6 +4614,8 @@ document.addEventListener('DOMContentLoaded', function() {
 let allStudentsData = [];
 let studentsListModal = null;
 let modalInitialized = false;
+let manualAttendanceModal = null;
+let manualAttendanceRows = [];
 
 // Initialize students modal - only once
 document.addEventListener('DOMContentLoaded', function() {
@@ -4401,7 +4629,204 @@ document.addEventListener('DOMContentLoaded', function() {
             modalInitialized = true;
         }
     }
+
+    const manualAttendanceEl = document.getElementById('manualAttendanceModal');
+    if (manualAttendanceEl) {
+        manualAttendanceModal = new bootstrap.Modal(manualAttendanceEl, {
+            backdrop: 'static',
+            keyboard: true
+        });
+    }
 });
+
+function getManualAttendanceRowKey(student) {
+    return String(student.student_id || student.id || '').trim();
+}
+
+function normalizeStatusLabel(status) {
+    const text = String(status || '').trim().toLowerCase();
+    if (text === 'present') return 'Present';
+    if (text === 'late') return 'Late';
+    if (text === 'excused') return 'Excused';
+    return 'Absent';
+}
+
+function getStatusBadgeClass(status) {
+    if (status === 'Present') return 'bg-success';
+    if (status === 'Late') return 'bg-warning text-dark';
+    if (status === 'Excused') return 'bg-info text-dark';
+    return 'bg-secondary';
+}
+
+function formatSectionBadgeText() {
+    return selectedSection ? `Section: ${selectedSection}` : 'All Sections';
+}
+
+function renderManualAttendanceTable(rows) {
+    const tableBody = document.getElementById('manualAttendanceTableBody');
+    if (!tableBody) return;
+
+    if (!rows || !rows.length) {
+        tableBody.innerHTML = '<tr><td colspan="6" class="text-center text-muted py-4">No students found for the selected section.</td></tr>';
+        return;
+    }
+
+    const statusOptions = ['Present', 'Absent', 'Late', 'Excused'];
+
+    tableBody.innerHTML = rows.map((student) => {
+        const key = getManualAttendanceRowKey(student);
+        const status = normalizeStatusLabel(student.current_status);
+        const actions = statusOptions.map((option) => {
+            const variant = option === status ? 'btn-primary' : 'btn-outline-primary';
+            return `<button type="button" class="btn btn-sm ${variant}" onclick="setManualAttendance('${key}', '${option}')">${option}</button>`;
+        }).join(' ');
+
+        return `
+            <tr data-manual-key="${key}">
+                <td>${student.name || 'Unknown'}</td>
+                <td><span class="badge bg-info text-dark">${student.student_id || '-'}</span></td>
+                <td>${student.grade_level || '-'}</td>
+                <td><span class="badge bg-secondary">${student.section || '-'}</span></td>
+                <td>
+                    <span class="badge ${getStatusBadgeClass(status)}" data-role="manual-status-badge">${status}</span>
+                </td>
+                <td class="d-flex flex-wrap gap-1">${actions}</td>
+            </tr>
+        `;
+    }).join('');
+}
+
+window.filterManualAttendanceList = function() {
+    const input = document.getElementById('manualAttendanceSearchInput');
+    const query = (input?.value || '').trim().toLowerCase();
+
+    if (!query) {
+        renderManualAttendanceTable(manualAttendanceRows);
+        return;
+    }
+
+    const filtered = manualAttendanceRows.filter((student) => {
+        return [
+            student.name,
+            student.student_id,
+            student.grade_level,
+            student.section
+        ].some((value) => String(value || '').toLowerCase().includes(query));
+    });
+
+    renderManualAttendanceTable(filtered);
+};
+
+window.loadManualAttendanceList = async function() {
+    const loadingEl = document.getElementById('manualAttendanceLoading');
+    const errorEl = document.getElementById('manualAttendanceError');
+    const sectionBadge = document.getElementById('manualAttendanceSectionBadge');
+
+    if (loadingEl) loadingEl.style.display = 'block';
+    if (errorEl) {
+        errorEl.style.display = 'none';
+        errorEl.textContent = '';
+    }
+    if (sectionBadge) sectionBadge.textContent = formatSectionBadgeText();
+
+    try {
+        const [studentsResponse, attendanceResponse] = await Promise.all([
+            fetch('/api/students'),
+            fetch('/get_all_attendance')
+        ]);
+
+        const studentsData = await studentsResponse.json();
+        const attendanceData = await attendanceResponse.json();
+
+        if (!studentsResponse.ok || !studentsData.success) {
+            throw new Error(studentsData.message || 'Failed to load students');
+        }
+
+        const rawStudents = studentsData.students || [];
+        const attendanceRecords = attendanceData.records || [];
+
+        const attendanceByInternalId = new Map();
+        attendanceRecords.forEach((record) => {
+            attendanceByInternalId.set(String(record.student_id), normalizeStatusLabel(record.status));
+        });
+
+        const scopedStudents = selectedSection
+            ? rawStudents.filter((student) => String(student.section || '').trim() === selectedSection)
+            : rawStudents;
+
+        manualAttendanceRows = scopedStudents.map((student) => ({
+            id: student.id,
+            student_id: student.student_id,
+            name: student.name || `${student.first_name || ''} ${student.last_name || ''}`.trim(),
+            grade_level: student.grade_level || '-',
+            section: student.section || '-',
+            current_status: attendanceByInternalId.get(String(student.id)) || 'Absent'
+        }));
+
+        renderManualAttendanceTable(manualAttendanceRows);
+    } catch (error) {
+        console.error('Error loading manual attendance list:', error);
+        manualAttendanceRows = [];
+        renderManualAttendanceTable([]);
+        if (errorEl) {
+            errorEl.textContent = error.message || 'Failed to load attendance data.';
+            errorEl.style.display = 'block';
+        }
+    } finally {
+        if (loadingEl) loadingEl.style.display = 'none';
+    }
+};
+
+window.showManualAttendanceModal = async function() {
+    if (!manualAttendanceModal) {
+        const manualAttendanceEl = document.getElementById('manualAttendanceModal');
+        if (!manualAttendanceEl) {
+            showNotification('Manual attendance modal is not available.', 'error');
+            return;
+        }
+        manualAttendanceModal = new bootstrap.Modal(manualAttendanceEl, {
+            backdrop: 'static',
+            keyboard: true
+        });
+    }
+
+    await loadManualAttendanceList();
+    manualAttendanceModal.show();
+};
+
+window.setManualAttendance = async function(studentKey, status) {
+    const row = manualAttendanceRows.find((student) => getManualAttendanceRowKey(student) === studentKey);
+    if (!row) {
+        showNotification('Student record not found.', 'error');
+        return;
+    }
+
+    const payload = {
+        student_id: row.student_id,
+        status: normalizeStatusLabel(status)
+    };
+
+    try {
+        const response = await fetch('/update_attendance', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+
+        const result = await response.json();
+
+        if (!response.ok || !result.success) {
+            throw new Error(result.message || 'Failed to update attendance');
+        }
+
+        row.current_status = normalizeStatusLabel(status);
+        filterManualAttendanceList();
+        showNotification(`${row.name}: ${row.current_status}`, 'success');
+    } catch (error) {
+        console.error('Manual attendance update failed:', error);
+        showNotification(error.message || 'Unable to update attendance.', 'error');
+    }
+};
 
 // Show students list modal
 window.showStudentsListModal = async function() {

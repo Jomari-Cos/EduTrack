@@ -1710,19 +1710,33 @@ def top_students_data():
 
         if teacher and grade and section:
             requested_pair = (_normalize_class_value(grade), _normalize_class_value(section))
-            if requested_pair not in teacher_class_pairs:
+            allowed_pairs = {
+                (
+                    _normalize_class_value(scope.get("grade")),
+                    _normalize_class_value(scope.get("section")),
+                )
+                for scope in teacher_class_pairs
+            }
+            if requested_pair not in allowed_pairs:
                 return jsonify([])
         
         # Fetch analytics with current filters
         analytics = get_student_analytics(grade=grade, section=section, subject=subject)
 
         if teacher_class_pairs is not None:
+            allowed_pairs = {
+                (
+                    _normalize_class_value(scope.get("grade")),
+                    _normalize_class_value(scope.get("section")),
+                )
+                for scope in teacher_class_pairs
+            }
             analytics = [
                 s for s in analytics
                 if (
                     _normalize_class_value(s.get("grade_level")),
                     _normalize_class_value(s.get("section"))
-                ) in teacher_class_pairs
+                ) in allowed_pairs
             ]
 
         if not analytics:
@@ -1748,6 +1762,7 @@ def top_students_data():
 
             subject_totals = s.get("subject_totals") or {}
             total_points = sum(float(v) for v in subject_totals.values() if isinstance(v, (int, float)))
+            s["total_points"] = round(total_points, 2)
 
             subject_counts = s.get("subject_counts") or {}
             score_entries = sum(int(v) for v in subject_counts.values() if isinstance(v, (int, float)))
@@ -1779,9 +1794,14 @@ def top_students_data():
                 _evaluate_teacher_formula(attendance_formula, attendance_vars, fallback=attendance_rate)
             )
 
-        # Get top 3 students
+        # Get top 3 students by summed score points only.
         top_students = sorted(
-            analytics, key=lambda x: x.get("recitation_grade", 0), reverse=True
+            analytics,
+            key=lambda x: (
+                -float(x.get("total_points", 0) or 0),
+                str(x.get("last_name", "")).lower(),
+                str(x.get("first_name", "")).lower(),
+            )
         )[:3]
 
         response = []
@@ -1807,6 +1827,7 @@ def top_students_data():
                 "recitation_grade": s.get("recitation_grade", 0),
                 "attendance_grade": s.get("attendance_grade", 0),
                 "performance": s.get("recitation_grade", 0),
+                "total_points": s.get("total_points", 0),
                 "photo": photo_path,
                 "college": s.get("college", "College of Engineering"),
                 "department": s.get("department", "Computer Engineering"),
@@ -3220,7 +3241,17 @@ def mark_attendance():
         student_name = data.get('student_name')
         section = data.get('section')
         date_str = data.get('date')
-        status = data.get('status', 'present')
+        status_raw = data.get('status', 'Present')
+        status_map = {
+            'present': 'Present',
+            'absent': 'Absent',
+            'late': 'Late',
+            'excused': 'Excused',
+        }
+        status_key = str(status_raw or 'present').strip().lower()
+        if status_key not in status_map:
+            return jsonify({'success': False, 'message': f"Invalid status '{status_raw}'"}), 400
+        status = status_map[status_key]
         
         if not student_id or student_id == 'N/A':
             return jsonify({'success': False, 'message': 'Student ID required'})
@@ -3271,10 +3302,41 @@ def mark_attendance():
         ).first()
         
         if existing_attendance:
+            existing_status = status_map.get(
+                str(existing_attendance.status or '').strip().lower(),
+                str(existing_attendance.status or 'Absent').strip().title() or 'Absent'
+            )
+
+            updated = False
+
+            # Normalize legacy lowercase statuses so all modules read the same values.
+            if existing_attendance.status != existing_status:
+                existing_attendance.status = existing_status
+                updated = True
+
+            # Auto/manual save behaves like upsert: if the day record exists but status differs,
+            # update it to the requested status.
+            if existing_status != status:
+                existing_attendance.status = status
+                existing_status = status
+                updated = True
+
+            if updated:
+                db.session.commit()
+                return jsonify({
+                    'success': True,
+                    'message': f'Attendance updated for {student.name}',
+                    'already_marked': True,
+                    'updated': True,
+                    'status': existing_status
+                })
+
             return jsonify({
                 'success': True,
                 'message': f'Attendance already marked for {student.name} today',
-                'already_marked': True
+                'already_marked': True,
+                'updated': False,
+                'status': existing_status
             })
         
         # Create new attendance record
@@ -3292,7 +3354,8 @@ def mark_attendance():
             'message': f'Attendance marked for {student.name}',
             'student_name': student.name,
             'student_id': student.student_id,
-            'section': student.section
+            'section': student.section,
+            'status': status
         })
         
     except Exception as e:
@@ -3312,9 +3375,13 @@ def today_attendance():
         today = date.today()
         teacher = _get_current_teacher_from_session()
         teacher_class_pairs = _get_teacher_class_pairs(teacher) if teacher else []
-        
-        # Count today's attendance
-        attendance_count = Attendance.query.filter_by(date=today).count()
+
+        status_map = {
+            'present': 'Present',
+            'absent': 'Absent',
+            'late': 'Late',
+            'excused': 'Excused',
+        }
         
         # Get list of students marked present today
         # Get all data first, then compute names in Python
@@ -3326,7 +3393,8 @@ def today_attendance():
             Student.college,
             Student.department,
             Student.section,
-            Student.grade_level
+            Student.grade_level,
+            Attendance.status
         ).join(
             Attendance, 
             Student.id == Attendance.student_id
@@ -3336,6 +3404,13 @@ def today_attendance():
         
         # Build the attendance list with computed names
         attendance_list = []
+        status_summary = {
+            'Present': 0,
+            'Absent': 0,
+            'Late': 0,
+            'Excused': 0,
+        }
+
         for data in today_attendance_data:
             if teacher:
                 if not _scope_matches_values(
@@ -3352,6 +3427,14 @@ def today_attendance():
                 full_name = f"{data.first_name} {data.middle_initial}. {data.last_name}"
             else:
                 full_name = f"{data.first_name} {data.last_name}"
+
+            normalized_status = status_map.get(
+                str(data.status or '').strip().lower(),
+                str(data.status or 'Absent').strip().title() or 'Absent'
+            )
+            if normalized_status not in status_summary:
+                status_summary[normalized_status] = 0
+            status_summary[normalized_status] += 1
             
             attendance_list.append({
                 'name': full_name,
@@ -3360,12 +3443,19 @@ def today_attendance():
                 'department': data.department,
                 'grade_level': data.grade_level,
                 'section': data.section,
+                'status': normalized_status,
             })
+
+        total_count = len(attendance_list)
+        present_count = status_summary.get('Present', 0)
         
         return jsonify({
             'success': True,
             'date': today.isoformat(),
-            'count': len(attendance_list),
+            'count': present_count,
+            'present_count': present_count,
+            'total_count': total_count,
+            'status_summary': status_summary,
             'attendance_list': attendance_list
         })
         
@@ -3377,6 +3467,81 @@ def today_attendance():
             'success': False,
             'message': f'Error fetching attendance: {str(e)}'
         })
+
+
+@app.route('/api/consecutive_absentees', methods=['GET'])
+def consecutive_absentees():
+    """Return students whose latest attendance streak contains 3+ consecutive absences."""
+    try:
+        minimum_streak = request.args.get('days', default=3, type=int) or 3
+        minimum_streak = max(1, minimum_streak)
+
+        teacher = _get_current_teacher_from_session()
+        if teacher:
+            students = _get_teacher_students(teacher)
+        else:
+            students = Student.query.all()
+
+        status_map = {
+            'present': 'Present',
+            'absent': 'Absent',
+            'late': 'Late',
+            'excused': 'Excused',
+        }
+
+        result_rows = []
+        for student in students:
+            records = Attendance.query.filter_by(student_id=student.id).order_by(Attendance.date.desc()).all()
+            if not records:
+                continue
+
+            streak = 0
+            streak_dates = []
+            for record in records:
+                normalized_status = status_map.get(
+                    str(record.status or '').strip().lower(),
+                    str(record.status or 'Absent').strip().title() or 'Absent'
+                )
+                if normalized_status != 'Absent':
+                    break
+                streak += 1
+                streak_dates.append(record.date.isoformat())
+
+            if streak < minimum_streak:
+                continue
+
+            result_rows.append({
+                'student_id': student.student_id,
+                'name': student.name,
+                'college': getattr(student, 'college', None),
+                'department': getattr(student, 'department', None),
+                'grade_level': getattr(student, 'grade_level', None),
+                'section': getattr(student, 'section', None),
+                'absence_streak': streak,
+                'streak_dates': streak_dates,
+            })
+
+        result_rows.sort(
+            key=lambda row: (
+                -int(row.get('absence_streak') or 0),
+                str(row.get('name') or '').lower(),
+            )
+        )
+
+        return jsonify({
+            'success': True,
+            'minimum_streak': minimum_streak,
+            'count': len(result_rows),
+            'students': result_rows,
+        })
+    except Exception as e:
+        import traceback
+        print(f"❌ Error fetching consecutive absentees: {str(e)}")
+        print(traceback.format_exc())
+        return jsonify({
+            'success': False,
+            'message': f'Error fetching consecutive absentees: {str(e)}'
+        }), 500
 
 
 # ===================================================================
