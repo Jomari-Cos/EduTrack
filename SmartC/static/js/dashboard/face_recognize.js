@@ -1397,6 +1397,7 @@ async function showConsecutiveAbsenceNotifications() {
                                             <th>Section</th>
                                             <th>Absence Streak</th>
                                             <th>Latest Absent Dates</th>
+                                            <th>Action</th>
                                         </tr>
                                     </thead>
                                     <tbody>
@@ -1414,14 +1415,23 @@ async function showConsecutiveAbsenceNotifications() {
                                                     <td><span class="badge bg-secondary">${student.student_id || '-'}</span></td>
                                                     <td>${student.section || '-'}</td>
                                                     <td>
-                                                        <span class="badge ${Number(student.absence_streak || 0) >= 3 ? 'bg-danger' : 'bg-warning text-dark'}">
+                                                        <span class="badge ${Number(student.absence_streak || 0) >= 3 ? 'bg-danger' : 'bg-warning text-dark'}" data-role="streak-value">
                                                             ${Number(student.absence_streak || 0)} days
                                                         </span>
                                                     </td>
                                                     <td>${Array.isArray(student.streak_dates) && student.streak_dates.length ? student.streak_dates.slice(0, 3).join(', ') : '-'}</td>
+                                                    <td>
+                                                        ${Number(student.absence_streak || 0) >= 3
+                                                            ? `<div class="d-flex gap-1">
+                                                                <button type="button" class="btn btn-sm btn-info js-consecutive-action" data-action="excuse" data-student-id="${encodeURIComponent(String(student.student_id || ''))}">Excused</button>
+                                                                <button type="button" class="btn btn-sm btn-outline-secondary js-consecutive-action" data-action="dismiss" title="Dismiss warning">X</button>
+                                                            </div>`
+                                                            : '<span class="text-muted small">-</span>'
+                                                        }
+                                                    </td>
                                                 </tr>
                                             `).join('')
-                                            : '<tr><td colspan="7" class="text-center text-muted">No students with 2 or more consecutive absences.</td></tr>'
+                                            : '<tr><td colspan="8" class="text-center text-muted">No students with 2 or more consecutive absences.</td></tr>'
                                         }
                                     </tbody>
                                 </table>
@@ -1439,11 +1449,94 @@ async function showConsecutiveAbsenceNotifications() {
         if (existingModal) existingModal.remove();
 
         document.body.insertAdjacentHTML('beforeend', modalHTML);
-        const absenceModal = new bootstrap.Modal(document.getElementById('consecutiveAbsenceModal'));
+        const modalEl = document.getElementById('consecutiveAbsenceModal');
+        const absenceModal = new bootstrap.Modal(modalEl);
+
+        const tbody = modalEl ? modalEl.querySelector('tbody') : null;
+        if (tbody) {
+            tbody.addEventListener('click', handleConsecutiveAbsenceAction);
+        }
+
+        if (modalEl) {
+            modalEl.addEventListener('hidden.bs.modal', () => {
+                if (tbody) {
+                    tbody.removeEventListener('click', handleConsecutiveAbsenceAction);
+                }
+                modalEl.remove();
+            }, { once: true });
+        }
+
         absenceModal.show();
     } catch (error) {
         console.error('Error fetching consecutive absentees:', error);
         showNotification('Error loading consecutive absentees', 'error');
+    }
+}
+
+async function handleConsecutiveAbsenceAction(event) {
+    const button = event.target.closest('.js-consecutive-action');
+    if (!button) return;
+
+    const row = button.closest('tr');
+    if (!row) return;
+
+    const action = button.dataset.action;
+
+    if (action === 'dismiss') {
+        row.remove();
+        return;
+    }
+
+    if (action !== 'excuse') return;
+
+    const studentId = decodeURIComponent(String(button.dataset.studentId || '').trim());
+    const studentName = String(row.children[2]?.textContent || '').trim() || studentId;
+
+    if (!studentId) {
+        showNotification('Student ID is missing.', 'error');
+        return;
+    }
+
+    button.disabled = true;
+    button.textContent = 'Saving...';
+
+    try {
+        const response = await fetch('/update_attendance', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                student_id: studentId,
+                status: 'Excused'
+            })
+        });
+
+        const result = await response.json();
+        if (!response.ok || !result.success) {
+            throw new Error(result.message || 'Failed to update attendance status');
+        }
+
+        const warningCell = row.children[1];
+        if (warningCell) {
+            warningCell.innerHTML = '<i class="fas fa-check-circle text-info" title="Marked as excused"></i>';
+        }
+
+        const streakBadge = row.querySelector('[data-role="streak-value"]');
+        if (streakBadge) {
+            streakBadge.className = 'badge bg-info text-dark';
+            streakBadge.textContent = 'Excused';
+        }
+
+        const actionCell = row.children[7];
+        if (actionCell) {
+            actionCell.innerHTML = '<span class="badge bg-info text-dark">Excused</span>';
+        }
+
+        showNotification(`${studentName} marked as Excused`, 'success');
+    } catch (error) {
+        console.error('Failed to mark consecutive absence as excused:', error);
+        button.disabled = false;
+        button.textContent = 'Excused';
+        showNotification(error.message || 'Unable to mark as Excused.', 'error');
     }
 }
 
