@@ -729,6 +729,9 @@ async function showAttendanceSummary() {
                                     <i class="fas fa-clipboard-list me-2"></i>
                                     Today's Attendance Summary
                                 </h5>
+                                                                <button type="button" class="btn btn-success" onclick="exportAttendance()">
+                                    <i class="fas fa-download me-2"></i>Export
+                                </button>
                                 <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
                             </div>
                             <div class="modal-body">
@@ -765,9 +768,7 @@ async function showAttendanceSummary() {
                             </div>
                             <div class="modal-footer">
                                 <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
-                                <button type="button" class="btn btn-success" onclick="exportAttendance()">
-                                    <i class="fas fa-download me-2"></i>Export
-                                </button>
+
                             </div>
                         </div>
                     </div>

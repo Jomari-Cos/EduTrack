@@ -863,6 +863,10 @@
                 <button class="quick-btn btn btn-success w-100 mb-2" onclick="showAttendanceSummary()">
                     <i class="fas fa-clipboard-list"></i><span>View Attendance</span>
                 </button>
+
+                <button class="quick-btn btn btn-primary w-100 mb-2" onclick="showManualAttendanceModal()">
+                    <i class="fas fa-user-edit"></i><span>Manual Attendance</span>
+                </button>
                 
                 <button class="quick-btn btn btn-warning w-100 mb-2" onclick="clearTracking()">
                     <i class="fas fa-redo"></i><span>Clear Tracking</span>
@@ -1120,6 +1124,66 @@
         </div>
     </div>
 
+    <!-- Manual Attendance Modal -->
+    <div id="manualAttendanceModal" class="modal fade" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-xl" style="max-width: 90vw;">
+            <div class="modal-content">
+                <div class="modal-header bg-primary text-white">
+                    <h5 class="modal-title">
+                        <i class="fas fa-user-check me-2"></i>Manual Attendance
+                        <span id="manualAttendanceSectionBadge" class="badge bg-light text-dark ms-2">All Sections</span>
+                    </h5>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body">
+                    <div class="row g-2 mb-3">
+                        <div class="col-md-8">
+                            <input
+                                type="text"
+                                class="form-control"
+                                id="manualAttendanceSearchInput"
+                                placeholder="Search by name, ID, grade, or section"
+                                oninput="filterManualAttendanceList()"
+                            >
+                        </div>
+                        <div class="col-md-4 text-md-end">
+                            <button class="btn btn-outline-primary" onclick="loadManualAttendanceList()">
+                                <i class="fas fa-sync-alt me-1"></i>Refresh
+                            </button>
+                        </div>
+                    </div>
+
+                    <div id="manualAttendanceLoading" class="text-center py-4" style="display:none;">
+                        <div class="spinner-border text-primary"></div>
+                        <p class="mt-2 mb-0">Loading students...</p>
+                    </div>
+
+                    <div id="manualAttendanceError" class="alert alert-danger" style="display:none;"></div>
+
+                    <div class="table-responsive">
+                        <table class="table table-striped table-hover align-middle">
+                            <thead class="table-light">
+                                <tr>
+                                    <th>Name</th>
+                                    <th>Student ID</th>
+                                    <th>Level</th>
+                                    <th>Section</th>
+                                    <th>Current Status</th>
+                                    <th style="min-width: 360px;">Set Attendance</th>
+                                </tr>
+                            </thead>
+                            <tbody id="manualAttendanceTableBody">
+                                <tr>
+                                    <td colspan="6" class="text-center text-muted py-4">No data loaded yet.</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/js/bootstrap.bundle.min.js"></script>
     
     <!-- Tab Control Scripts -->
@@ -1203,7 +1267,7 @@
     </script>
     
     <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
-    <script src="{{ url_for('static', filename='js/dashboard/face_recognize.js') }}?v=3.2"></script>
+    <script src="{{ url_for('static', filename='js/dashboard/face_recognize.js') }}?v=3.5"></script>
     
     <!-- Virtual Keyboard JS -->
     <script src="{{ url_for('static', filename='js/virtual-keyboard.js') }}"></script>
