@@ -261,61 +261,62 @@
         </div>
     </div>
 
-    <!-- Hand Raise Modal -->
-    <div id="handRaiseModal" class="modal fade" tabindex="-1" aria-hidden="true">
-        <div class="modal-dialog modal-dialog-centered modal-lg">
-            <div class="modal-content">
-                <div class="modal-header bg-primary text-white">
-                    <h5 class="modal-title">
-                        <i class="fas fa-hand-paper me-2"></i>Hand Raised Detected!
-                    </h5>
-                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+    <!-- Custom Hand Raise Modal -->
+    <div id="customHandRaiseModal" class="custom-modal-overlay" style="display: none;">
+        <div class="custom-modal">
+            <div class="custom-modal-header">
+                <h5 class="custom-modal-title">
+                    <i class="fas fa-hand-paper me-2"></i>Hand Raised Detected!
+                </h5>
+                <button type="button" class="custom-modal-close" onclick="closeCustomModal()">
+                    <i class="fas fa-times"></i>
+                </button>
+            </div>
+            <div class="custom-modal-body">
+                <div class="text-center mb-4">
+                    <div class="hand-raise-icon mb-3">
+                        <i class="fas fa-hand-paper fa-4x text-primary"></i>
+                    </div>
+                    <h4>Student Raised Hand</h4>
+                    <p class="text-muted">This person raised their hand in their personal zone</p>
                 </div>
-                <div class="modal-body">
-                    <div class="text-center mb-4">
-                        <div class="hand-raise-icon mb-3">
-                            <i class="fas fa-hand-paper fa-4x text-primary"></i>
-                        </div>
-                        <h4>Student Raised Hand</h4>
-                        <p class="text-muted">This person raised their hand in their personal zone</p>
-                    </div>
-                    
-                    <div class="row align-items-center">
-                        <div class="col-md-5">
-                            <div id="modalFaceImage" class="mb-3">
-                                <div class="text-center">
-                                    <div class="mb-3" style="font-size: 4rem;">👤</div>
-                                    <p>Face Preview</p>
-                                </div>
-                            </div>
-                        </div>
-                        <div class="col-md-7">
-                            <div class="student-info-card p-3 border rounded">
-                                <h5 class="mb-3">Student Information</h5>
-                                <div class="row mb-2">
-                                    <div class="col-5"><strong>Name:</strong></div>
-                                    <div class="col-7 text-end" id="modalPersonName">-</div>
-                                </div>
-                                <div class="row mb-2">
-                                    <div class="col-5"><strong>ID Number:</strong></div>
-                                    <div class="col-7 text-end" id="modalPersonId">-</div>
-                                </div>
-                                <div class="row mb-2">
-                                    <div class="col-5"><strong>Section:</strong></div>
-                                    <div class="col-7 text-end" id="modalPersonSection">-</div>
-                                </div>
-                                <div class="row mb-3">
-                                    <div class="col-5"><strong>Confidence:</strong></div>
-                                    <div class="col-7 text-end" id="modalPersonConfidence">-</div>
-                                </div>
-                                <div class="alert alert-warning p-2">
-                                    <i class="fas fa-hand-paper me-2"></i>
-                                    <span id="modalHandSide">Hand raised in personal zone</span>
-                                </div>
+
+                <div class="row align-items-center">
+                    <div class="col-md-5">
+                        <div id="modalFaceImage" class="mb-3">
+                            <div class="text-center">
+                                <div class="mb-3" style="font-size: 4rem;">👤</div>
+                                <p>Face Preview</p>
                             </div>
                         </div>
                     </div>
-                    <div class="mt-3">
+                    <div class="col-md-7">
+                        <div class="student-info-card p-3 border rounded">
+                            <h5 class="mb-3">Student Information</h5>
+                            <div class="row mb-2">
+                                <div class="col-5"><strong>Name:</strong></div>
+                                <div class="col-7 text-end" id="modalPersonName">-</div>
+                            </div>
+                            <div class="row mb-2">
+                                <div class="col-5"><strong>ID Number:</strong></div>
+                                <div class="col-7 text-end" id="modalPersonId">-</div>
+                            </div>
+                            <div class="row mb-2">
+                                <div class="col-5"><strong>Section:</strong></div>
+                                <div class="col-7 text-end" id="modalPersonSection">-</div>
+                            </div>
+                            <div class="row mb-3">
+                                <div class="col-5"><strong>Confidence:</strong></div>
+                                <div class="col-7 text-end" id="modalPersonConfidence">-</div>
+                            </div>
+                            <div class="alert alert-warning p-2">
+                                <i class="fas fa-hand-paper me-2"></i>
+                                <span id="modalHandSide">Hand raised in personal zone</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <div class="mt-3">
                     <div class="d-flex justify-content-between align-items-center">
                         <label for="modalPointsInput" class="form-label">
                             <i class="fas fa-star me-2"></i>Points to Award
@@ -323,15 +324,15 @@
                                 <i class="fas fa-microphone"></i> Ready
                             </span>
                         </label>
-                        <button type="button" class="btn btn-sm btn-outline-success" 
+                        <button type="button" class="btn btn-sm btn-outline-success"
                                 onclick="toggleVoiceRecognition()" id="voiceToggleBtn">
                             <i class="fas fa-microphone me-1"></i> Toggle Voice
                         </button>
                     </div>
                     <div class="input-group">
-                        <input type="number" class="form-control" id="modalPointsInput" 
+                        <input type="number" class="form-control" id="modalPointsInput"
                                min="0" max="100" value="5" placeholder="Enter points">
-                        <button class="btn btn-outline-secondary" type="button" 
+                        <button class="btn btn-outline-secondary" type="button"
                                 onclick="document.getElementById('modalPointsInput').value = ''">
                             <i class="fas fa-times"></i>
                         </button>
@@ -344,30 +345,14 @@
                         </small>
                     </div>
                 </div>
-                     <!-- Add points input here -->
-    <div class="row mb-2">
-        <div class="col-5"><strong>Add Points:</strong></div>
-        <div class="col-7">
-            <div class="input-group input-group-sm">
-                <input type="number" 
-                       class="form-control form-control-sm" 
-                       id="modalPointsInput" 
-                       value="5" 
-                       min="0" 
-                       max="50">
-                <span class="input-group-text">pts</span>
             </div>
-        </div>
-    </div>
-                </div>
-                <div class="modal-footer">
-                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">
-                        <i class="fas fa-times me-2"></i>Choosee Another
-                    </button>
-                    <button type="button" class="btn btn-primary" onclick="acknowledgeHandRaise()">
-                        <i class="fas fa-check me-2"></i>Acknowledge
-                    </button>
-                </div>
+            <div class="custom-modal-footer">
+                <button type="button" class="btn btn-secondary" onclick="closeCustomModal()">
+                    <i class="fas fa-times me-2"></i>Choose Another
+                </button>
+                <button type="button" class="btn btn-primary" onclick="acknowledgeHandRaise()">
+                    <i class="fas fa-check me-2"></i>Acknowledge
+                </button>
             </div>
         </div>
     </div>

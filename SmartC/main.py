@@ -2340,7 +2340,7 @@ def get_student(student_id):
 face_system = face_system.FaceRecognitionSystem(
     fast_mode=True,
     detection_interval=3,
-    detection_resize=320
+    detection_resize=960
 )
 
 # Lock for thread safety
@@ -2653,8 +2653,8 @@ def start_registration():
     except (TypeError, ValueError):
         return jsonify({'success': False, 'message': 'Samples per angle must be a valid number'}), 400
 
-    if samples_per_angle < 15 or samples_per_angle > 50:
-        return jsonify({'success': False, 'message': 'Samples per angle must be between 15 and 50'}), 400
+    if samples_per_angle < 8 or samples_per_angle > 40:
+        return jsonify({'success': False, 'message': 'Samples per angle must be between 8 and 40'}), 400
 
     teacher_target = session.get('teacher_enrollment_target')
     if session.get('role') == 'teacher' and not teacher_target:
@@ -2727,27 +2727,38 @@ def check_id_availability():
 
 @app.route('/api/process_registration_frame', methods=['POST'])
 def process_registration_frame():
-    if 'registration_session' not in session:
-        return jsonify({'success': False, 'message': 'No active registration session'})
-    
-    session_id = session['registration_session']
-    
-    # Get image from request
-    if 'image' not in request.json:
-        return jsonify({'success': False, 'message': 'No image provided'})
-    
-    # Decode base64 image
-    image_data = request.json['image'].split(',')[1]
-    nparr = np.frombuffer(base64.b64decode(image_data), np.uint8)
-    frame = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
-    
-    if frame is None:
-        return jsonify({'success': False, 'message': 'Failed to decode image'})
-    
-    with system_lock:
-        result = face_system.process_registration_frame(session_id, frame)
-    
-    return jsonify(result)
+    try:
+        if 'registration_session' not in session:
+            return jsonify({'success': False, 'message': 'No active registration session'})
+
+        session_id = session['registration_session']
+        payload = request.get_json(silent=True) or {}
+
+        # Get image from request
+        image_uri = payload.get('image')
+        if not image_uri or not isinstance(image_uri, str):
+            return jsonify({'success': False, 'message': 'No image provided'})
+
+        if ',' not in image_uri:
+            return jsonify({'success': False, 'message': 'Invalid image payload format'})
+
+        # Decode base64 image
+        image_data = image_uri.split(',', 1)[1]
+        nparr = np.frombuffer(base64.b64decode(image_data), np.uint8)
+        frame = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+
+        if frame is None:
+            return jsonify({'success': False, 'message': 'Failed to decode image'})
+
+        with system_lock:
+            result = face_system.process_registration_frame(session_id, frame)
+
+        return jsonify(result)
+    except Exception as e:
+        import traceback
+        print(f"Error in process_registration_frame: {str(e)}")
+        print(traceback.format_exc())
+        return jsonify({'success': False, 'message': f'Backend error while processing frame: {str(e)}'}), 500
 
 @app.route('/api/next_registration_angle', methods=['POST'])
 def next_registration_angle():
@@ -2763,23 +2774,29 @@ def next_registration_angle():
 
 @app.route('/api/finish_registration', methods=['POST'])
 def finish_registration():
-    if 'registration_session' not in session:
-        return jsonify({'success': False, 'message': 'No active registration session'})
-    
-    session_id = session['registration_session']
-    
-    with system_lock:
-        result = face_system.finish_registration(session_id)
-    
-    if result['success']:
-        # Clear session
-        session.pop('registration_session', None)
-        session.pop('person_name', None)
-        session.pop('id_number', None)
-        session.pop('section_name', None)
-        session.pop('teacher_enrollment_target', None)
-    
-    return jsonify(result)
+    try:
+        if 'registration_session' not in session:
+            return jsonify({'success': False, 'message': 'No active registration session'})
+
+        session_id = session['registration_session']
+
+        with system_lock:
+            result = face_system.finish_registration(session_id)
+
+        if result.get('success'):
+            # Clear session
+            session.pop('registration_session', None)
+            session.pop('person_name', None)
+            session.pop('id_number', None)
+            session.pop('section_name', None)
+            session.pop('teacher_enrollment_target', None)
+
+        return jsonify(result)
+    except Exception as e:
+        import traceback
+        print(f"Error in finish_registration: {str(e)}")
+        print(traceback.format_exc())
+        return jsonify({'success': False, 'message': f'Backend error while finishing registration: {str(e)}'}), 500
 
 @app.route('/api/cancel_registration', methods=['POST'])
 def cancel_registration():
