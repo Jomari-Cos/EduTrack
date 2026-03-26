@@ -567,9 +567,9 @@
                                         <div class="input-group">
                                             <span class="input-group-text"><i class="fas fa-camera"></i></span>
                                             <input type="number" class="form-control form-control-lg" 
-                                                   id="samplesPerAngle" value="15" min="15" max="50">
+                                                   id="samplesPerAngle" value="10" min="8" max="40">
                                         </div>
-                                        <div class="form-text">Minimum is 15 per angle for better recognition quality</div>
+                                        <div class="form-text">Recommended 10-15 per angle. Use 8 for fastest capture.</div>
                                     </div>
                                 </div>
                             </div>
@@ -849,9 +849,11 @@
         let currentAngle = 'front';
         let angleSamples = 0;
         let totalSamples = 0;
-        let samplesPerAngle = 15;
+        let samplesPerAngle = 10;
         let isProcessing = false;
         let currentStream = null;
+        let lastCaptureFrameWidth = null;
+        let lastCaptureFrameHeight = null;
         let currentSection = '';
         let currentIdNumber = '';
         let currentPersonName = '';
@@ -1143,8 +1145,8 @@
                 return;
             }
             
-            if (Number.isNaN(samplesPerAngle) || samplesPerAngle < 15 || samplesPerAngle > 50) {
-                alert('Please enter samples per angle between 15 and 50');
+            if (Number.isNaN(samplesPerAngle) || samplesPerAngle < 8 || samplesPerAngle > 40) {
+                alert('Please enter samples per angle between 8 and 40');
                 return;
             }
             
@@ -1245,15 +1247,31 @@
         async function captureSingleSample(silentFailure = false) {
             const canvas = document.createElement('canvas');
             const video = document.getElementById('video');
-            canvas.width = video.videoWidth;
-            canvas.height = video.videoHeight;
+            const srcW = Number(video.videoWidth || 0);
+            const srcH = Number(video.videoHeight || 0);
+            const maxSide = 960;
+            let targetW = srcW;
+            let targetH = srcH;
+            const largest = Math.max(srcW, srcH);
+            if (largest > maxSide) {
+                const ratio = maxSide / largest;
+                targetW = Math.max(1, Math.round(srcW * ratio));
+                targetH = Math.max(1, Math.round(srcH * ratio));
+            }
+
+            // Store dimensions of the exact frame sent to backend so bbox/landmark mapping stays aligned.
+            lastCaptureFrameWidth = targetW;
+            lastCaptureFrameHeight = targetH;
+
+            canvas.width = targetW;
+            canvas.height = targetH;
             const ctx = canvas.getContext('2d');
 
             // Draw video frame to canvas (mirrored)
             ctx.scale(-1, 1);
-            ctx.drawImage(video, 0, 0, -canvas.width, canvas.height);
+            ctx.drawImage(video, 0, 0, -targetW, targetH);
 
-            const imageData = canvas.toDataURL('image/jpeg', 0.8);
+            const imageData = canvas.toDataURL('image/jpeg', 0.72);
 
             const response = await fetch('/api/process_registration_frame', {
                 method: 'POST',
@@ -1262,6 +1280,14 @@
             });
 
             const result = await response.json();
+            if (!response.ok) {
+                return {
+                    success: false,
+                    message: result && result.message
+                        ? result.message
+                        : `Backend connection error (${response.status}).`
+                };
+            }
 
             if (result.success) {
                 // Update counters
@@ -1343,7 +1369,7 @@
             statusText.textContent = `Auto-capturing ${samplesPerAngle} samples for ${currentAngle} view...`;
 
             try {
-                const maxAttempts = Math.max(samplesPerAngle * 12, 120);
+                const maxAttempts = Math.max(samplesPerAngle * 6, 60);
                 let attempts = 0;
 
                 while (angleSamples < samplesPerAngle && attempts < maxAttempts) {
@@ -1354,7 +1380,7 @@
                         break;
                     }
 
-                    await sleep(result && result.success ? 180 : 300);
+                    await sleep(result && result.success ? 70 : 130);
                 }
 
                 if (angleSamples < samplesPerAngle) {
@@ -1434,6 +1460,12 @@
                 });
                 
                 const result = await response.json();
+                if (!response.ok) {
+                    alert(result && result.message
+                        ? result.message
+                        : `Failed to finish registration (HTTP ${response.status}).`);
+                    return;
+                }
                 
                 if (result.success) {
                     // Show completion screen
@@ -1561,16 +1593,68 @@
                 rightArrow.innerHTML = '<i class="fas fa-arrow-right"></i>';
             }
         }
+
+        function getCaptureFrameDimensions(videoEl) {
+            return {
+                width: Math.max(1, Number(lastCaptureFrameWidth) || Number(videoEl.videoWidth) || 0),
+                height: Math.max(1, Number(lastCaptureFrameHeight) || Number(videoEl.videoHeight) || 0)
+            };
+        }
+
+        function getVideoCoverMapping(videoEl, canvasEl) {
+            const frameDims = getCaptureFrameDimensions(videoEl);
+            const frameWidth = frameDims.width;
+            const frameHeight = frameDims.height;
+            const canvasWidth = Math.max(1, canvasEl.width || 0);
+            const canvasHeight = Math.max(1, canvasEl.height || 0);
+
+            // Keep mapping in sync with CSS object-fit: cover.
+            const scale = Math.max(canvasWidth / frameWidth, canvasHeight / frameHeight);
+            const renderedWidth = frameWidth * scale;
+            const renderedHeight = frameHeight * scale;
+
+            return {
+                scale,
+                offsetX: (canvasWidth - renderedWidth) / 2,
+                offsetY: (canvasHeight - renderedHeight) / 2
+            };
+        }
+
+        function mapFramePointToCanvas(point, videoEl, canvasEl) {
+            const mapping = getVideoCoverMapping(videoEl, canvasEl);
+            return [
+                point[0] * mapping.scale + mapping.offsetX,
+                point[1] * mapping.scale + mapping.offsetY
+            ];
+        }
+
+        function mapFrameBBoxToCanvas(bbox, videoEl, canvasEl) {
+            if (!bbox || bbox.length < 4) return null;
+
+            const p1 = mapFramePointToCanvas([bbox[0], bbox[1]], videoEl, canvasEl);
+            const p2 = mapFramePointToCanvas([bbox[2], bbox[3]], videoEl, canvasEl);
+
+            return [
+                Math.min(p1[0], p2[0]),
+                Math.min(p1[1], p2[1]),
+                Math.max(p1[0], p2[0]),
+                Math.max(p1[1], p2[1])
+            ];
+        }
         
         function drawBoundingBox(bbox, landmarks) {
             const canvas = document.getElementById('overlay');
             const video = document.getElementById('video');
             
             if (!canvas || !video) return;
-            
-            canvas.width = video.videoWidth;
-            canvas.height = video.videoHeight;
+
+            const videoRect = video.getBoundingClientRect();
+            canvas.width = Math.max(1, Math.round(videoRect.width));
+            canvas.height = Math.max(1, Math.round(videoRect.height));
             const ctx = canvas.getContext('2d');
+
+            const mappedBbox = mapFrameBBoxToCanvas(bbox, video, canvas);
+            if (!mappedBbox) return;
             
             // Clear previous drawings
             ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -1589,14 +1673,20 @@
             
             ctx.strokeStyle = boxColor;
             ctx.lineWidth = 3;
-            ctx.strokeRect(bbox[0], bbox[1], bbox[2] - bbox[0], bbox[3] - bbox[1]);
+            ctx.strokeRect(
+                mappedBbox[0],
+                mappedBbox[1],
+                mappedBbox[2] - mappedBbox[0],
+                mappedBbox[3] - mappedBbox[1]
+            );
             
             // Draw landmarks
             ctx.fillStyle = '#FF5722';
             if (landmarks && landmarks.length > 0) {
                 landmarks.forEach(point => {
+                    const mappedPoint = mapFramePointToCanvas(point, video, canvas);
                     ctx.beginPath();
-                    ctx.arc(point[0], point[1], 4, 0, Math.PI * 2);
+                    ctx.arc(mappedPoint[0], mappedPoint[1], 4, 0, Math.PI * 2);
                     ctx.fill();
                 });
             }
@@ -1658,10 +1748,23 @@
             }
             
             const canvas = document.getElementById('overlay');
-            if (!canvas) return;
+            const video = document.getElementById('video');
+            if (!canvas || !video) return;
+
+            if (!canvas.width || !canvas.height) {
+                const videoRect = video.getBoundingClientRect();
+                canvas.width = Math.max(1, Math.round(videoRect.width));
+                canvas.height = Math.max(1, Math.round(videoRect.height));
+            }
+
+            const mappedBbox = mapFrameBBoxToCanvas(bbox, video, canvas);
+            if (!mappedBbox) {
+                positionIndicator.style.display = 'none';
+                return;
+            }
             
-            const faceCenterX = (bbox[0] + bbox[2]) / 2;
-            const faceCenterY = (bbox[1] + bbox[3]) / 2;
+            const faceCenterX = (mappedBbox[0] + mappedBbox[2]) / 2;
+            const faceCenterY = (mappedBbox[1] + mappedBbox[3]) / 2;
             const canvasCenterX = canvas.width / 2;
             const canvasCenterY = canvas.height / 2;
             

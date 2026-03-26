@@ -147,6 +147,8 @@ class VirtualKeyboard {
             if (this.activeInput) {
                 this.adjustKeyboardPosition();
             }
+            // Keep keyboard sized appropriately on viewport changes
+            this.adjustKeyboardSize();
         });
 
         // Add global input listener
@@ -171,6 +173,12 @@ class VirtualKeyboard {
                 transition: transform 0.3s ease;
                 z-index: 10000;
                 font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+                /* Responsive limits: prefer occupying up to 50vh but never exceed 420px */
+                max-height: min(50vh, 420px);
+                height: auto;
+                overflow: hidden;
+                /* On iOS devices with a notch */
+                padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
             }
             
             .virtual-keyboard-container.show {
@@ -250,6 +258,7 @@ class VirtualKeyboard {
                 overflow-x: auto;
                 white-space: nowrap;
                 cursor: text;
+                flex-shrink: 0;
             }
             
             .preview-content {
@@ -296,6 +305,9 @@ class VirtualKeyboard {
                 display: flex;
                 flex-direction: column;
                 gap: 8px;
+                /* Allow keys area to scroll when keyboard height is constrained */
+                overflow-y: auto;
+                max-height: calc(100% - 140px);
             }
             
             .keyboard-row {
@@ -303,15 +315,25 @@ class VirtualKeyboard {
                 gap: 5px;
                 justify-content: center;
             }
+
+            .keyboard-row.keyboard-bottom-row {
+                position: sticky;
+                bottom: 0;
+                z-index: 6;
+                /* subtle backdrop so controls read over keys */
+                background: linear-gradient(180deg, rgba(0,0,0,0), #D1D5DB 60%);
+                padding-top: 6px;
+                margin-bottom: 0;
+            }
             
             .keyboard-key {
                 background: white;
                 border: none;
                 border-radius: 8px;
-                padding: 15px 0;
-                min-width: 40px;
+                padding: 12px 0;
+                min-width: var(--vk-key-min, 40px);
                 flex: 1;
-                font-size: 18px;
+                font-size: var(--vk-key-size, 18px);
                 font-weight: 500;
                 color: #1F2937;
                 box-shadow: 0 3px 0 #9CA3AF;
@@ -358,6 +380,8 @@ class VirtualKeyboard {
                 background: #3B82F6;
                 box-shadow: 0 3px 0 #1E40AF;
                 color: white;
+                flex: 1.4;
+                font-weight: 700;
             }
             
             .keyboard-key.enter:active {
@@ -439,8 +463,8 @@ class VirtualKeyboard {
             
             @media (max-width: 600px) {
                 .keyboard-key {
-                    padding: 12px 0;
-                    font-size: 16px;
+                    padding: 10px 0;
+                    font-size: calc(var(--vk-key-size, 16px) - 2px);
                     min-width: 30px;
                 }
                 
@@ -504,6 +528,12 @@ class VirtualKeyboard {
         
         // Attach keyboard key listeners
         this.attachKeyListeners();
+        
+        // Initial size adjustment for responsive layout
+        this.adjustKeyboardSize = this.adjustKeyboardSize?.bind(this) || this.adjustKeyboardSize;
+        if (typeof this.adjustKeyboardSize === 'function') {
+            this.adjustKeyboardSize();
+        }
         
         // Close button
         document.getElementById('keyboardCloseBtn').addEventListener('click', () => {
@@ -579,15 +609,18 @@ class VirtualKeyboard {
         }
         
         // Add bottom row with special keys including left and right arrows between . and Enter
+        // Make this row sticky so Enter/Tab/space remain visible when keys scroll
+        // Reorder so Enter is centered in the control row
         html += `
-            <div class="keyboard-row">
+            <div class="keyboard-row keyboard-bottom-row">
                 <button class="keyboard-key special" data-key="123">123</button>
                 <button class="keyboard-key special shift" data-key="Shift">⇧</button>
+                <button class="keyboard-key special" data-key="Tab">Tab</button>
+                <button class="keyboard-key special enter" data-key="Enter">↵ Enter</button>
                 <button class="keyboard-key special space" data-key=" ">space</button>
                 <button class="keyboard-key special" data-key=".">.</button>
                 <button class="keyboard-key special arrow" data-key="ArrowLeft">←</button>
                 <button class="keyboard-key special arrow" data-key="ArrowRight">→</button>
-                <button class="keyboard-key special enter" data-key="Enter">↵ Enter</button>
             </div>
         `;
 
@@ -853,22 +886,44 @@ class VirtualKeyboard {
                     input.value = newValue;
                     this.setCursorPosition(input, start + 1);
                 } else {
-                    // Move to next navigable field and close keyboard for touch UX.
+                    // For single-line inputs: trigger native Enter behavior (submit) without closing keyboard
+                    const form = input.closest('form');
+                    // Dispatch a keydown Enter event so any listeners run
+                    try {
+                        const ev = new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true });
+                        input.dispatchEvent(ev);
+                    } catch (e) {
+                        // ignore
+                    }
+
+                    if (form) {
+                        if (typeof form.requestSubmit === 'function') {
+                            form.requestSubmit();
+                        } else {
+                            const submitBtn = form.querySelector('[type="submit"]');
+                            if (submitBtn) submitBtn.click();
+                        }
+                    }
+                }
+                break;
+
+            case 'Tab':
+                // Move focus to next navigable field in the same form, keep keyboard open
+                {
                     const form = input.closest('form');
                     if (form) {
                         const inputs = this.getNavigableFields(form);
                         const currentIndex = inputs.indexOf(input);
-
-                        if (currentIndex < inputs.length - 1) {
+                        if (currentIndex >= 0 && currentIndex < inputs.length - 1) {
                             const nextInput = inputs[currentIndex + 1];
-                            this.suppressAutoShowOnce = true;
                             nextInput.focus();
-                            this.hideKeyboard({ preserveFocus: true });
-                        } else {
-                            this.hideKeyboard();
+                            // place cursor at end of new input
+                            const len = nextInput.value ? nextInput.value.length : 0;
+                            this.setCursorPosition(nextInput, len);
+                            this.activeInput = nextInput;
+                            nextInput.classList.add('keyboard-active-input');
+                            this.updatePreview();
                         }
-                    } else {
-                        this.hideKeyboard();
                     }
                 }
                 break;
@@ -1027,6 +1082,10 @@ class VirtualKeyboard {
         
         // Add padding to body to prevent content from being hidden
         setTimeout(() => {
+            // Ensure keyboard size is adapted to current viewport before measuring
+            if (typeof this.adjustKeyboardSize === 'function') {
+                this.adjustKeyboardSize();
+            }
             const keyboardHeight = this.keyboardElement.offsetHeight;
             document.body.style.paddingBottom = keyboardHeight + 'px';
             this.adjustKeyboardPosition();
@@ -1068,6 +1127,27 @@ class VirtualKeyboard {
                 }
             }
         }
+    }
+
+    adjustKeyboardSize() {
+        if (!this.keyboardElement) return;
+
+        // Preferred maximum fraction of viewport to use for keyboard height
+        const preferredFraction = 0.5; // 50% of viewport height
+        const maxPixel = 420; // sensible maximum on large screens
+        const available = Math.min(window.innerHeight * preferredFraction, maxPixel);
+
+        // Apply max-height so CSS overflow can handle scrolling if needed
+        this.keyboardElement.style.maxHeight = available + 'px';
+
+        // Compute key font-size from available height (keeps keys legible)
+        // Map available range to font-size range [14..22]
+        const keySize = Math.max(14, Math.min(22, Math.round(available / 22)));
+        this.keyboardElement.style.setProperty('--vk-key-size', keySize + 'px');
+
+        // Compute minimum key width relative to viewport width
+        const keyMin = Math.max(34, Math.min(56, Math.round(window.innerWidth / 18)));
+        this.keyboardElement.style.setProperty('--vk-key-min', keyMin + 'px');
     }
 
     updatePreview() {

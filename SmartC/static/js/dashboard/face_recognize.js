@@ -49,19 +49,21 @@ const WS_ADAPTIVE_FPS_ENABLED = false;
 let targetFPS = RECOGNITION_FPS_DEFAULT;
 
 // Face overlay smoothing (render-side only, does not change recognition outputs)
-const FACE_MIN_SMOOTHING_ALPHA = 0.36;
-const FACE_MAX_SMOOTHING_ALPHA = 0.90;
-const FACE_TURBO_SMOOTHING_ALPHA = 0.95;
-const FACE_SMOOTHING_MOTION_SCALE = 520; // px/sec where smoothing reaches near max alpha
-const FACE_FAST_MOTION_THRESHOLD = 430; // px/sec where turbo tracking kicks in
-const FACE_PREDICTION_RATIO = 0.20; // smaller prediction window reduces overshoot/jumps
+const FACE_MIN_SMOOTHING_ALPHA = 0.50;
+const FACE_MAX_SMOOTHING_ALPHA = 0.96;
+const FACE_TURBO_SMOOTHING_ALPHA = 0.985;
+const FACE_SMOOTHING_MOTION_SCALE = 360; // lower scale = faster catch-up during motion
+const FACE_FAST_MOTION_THRESHOLD = 320; // trigger turbo follow earlier
+const FACE_PREDICTION_RATIO = 0.24; // slight lead helps fast head turns feel attached
 const FACE_PREDICTION_BASE_MS = 55;
 const FACE_PREDICTION_MAX_MS = 140;
-const FACE_MAX_MOVE_PX_PER_SEC = 820;
+const FACE_MAX_MOVE_PX_PER_SEC = 1450;
 const FACE_STALE_MS = 1400;
 const RESULT_HOLD_MS = 900;
+const FACE_DUPLICATE_IOU_THRESHOLD = 0.62;
+const FACE_DUPLICATE_CENTER_RATIO = 0.22;
 const FACE_FOLLOW_AGGRESSIVENESS_STORAGE_KEY = 'faceFollowAggressiveness';
-let faceFollowAggressiveness = 1.0;
+let faceFollowAggressiveness = 1.15;
 let smoothedFacesA = new Map();
 let smoothedFacesB = new Map();
 
@@ -103,10 +105,10 @@ let wsFrameCanvasA = null;
 let wsFrameCanvasB = null;
 let wsFrameCtxA = null;
 let wsFrameCtxB = null;
-const WS_FRAME_SIDE_MIN = 640;
-const WS_FRAME_SIDE_MAX = 1600;
-let wsCurrentMaxFrameSide = 1200;
-let wsCurrentJpegQuality = 0.58;
+const WS_FRAME_SIDE_MIN = 1200;
+const WS_FRAME_SIDE_MAX = 1920;
+let wsCurrentMaxFrameSide = 1400;
+let wsCurrentJpegQuality = 0.66;
 let wsLatencyEMA = 0;
 let wsLastSentAtByCamera = { A: 0, B: 0 };
 let wsFrameSeqByCamera = { A: 0, B: 0 };
@@ -168,6 +170,96 @@ const CAMERA_CAPTURE_CONSTRAINTS = {
     height: { ideal: 2160, max: 2160 },
     frameRate: { ideal: 30, max: 30 }
 };
+const CAMERA_RESOLUTION_PRESETS = [
+    { width: 3840, height: 2160, label: '4K UHD' },
+    { width: 2560, height: 1440, label: '1440p' },
+    { width: 1920, height: 1080, label: '1080p' },
+    { width: 1280, height: 720, label: '720p' }
+];
+
+function buildExactVideoConstraints(deviceId, preset) {
+    return {
+        deviceId: { exact: deviceId },
+        width: { exact: preset.width },
+        height: { exact: preset.height },
+        frameRate: { ideal: 30, max: 30 }
+    };
+}
+
+async function openCameraStreamForPreset(deviceId, preset) {
+    return navigator.mediaDevices.getUserMedia({
+        video: buildExactVideoConstraints(deviceId, preset),
+        audio: false
+    });
+}
+
+function stopStreamSafe(stream) {
+    if (!stream) return;
+    try {
+        stream.getTracks().forEach(track => track.stop());
+    } catch (err) {
+        console.warn('Unable to stop stream cleanly:', err);
+    }
+}
+
+async function enforceTrackResolution(stream, preset, label = 'camera') {
+    const track = stream && stream.getVideoTracks ? stream.getVideoTracks()[0] : null;
+    if (!track || typeof track.applyConstraints !== 'function') return;
+
+    try {
+        await track.applyConstraints({
+            width: { exact: preset.width },
+            height: { exact: preset.height },
+            frameRate: { ideal: 30, max: 30 }
+        });
+    } catch (error) {
+        console.warn(`[Camera] ${label} exact resolution enforce failed (${preset.width}x${preset.height}):`, error);
+    }
+}
+
+async function openDualStreamsWithCommonPreset(deviceIdA, deviceIdB) {
+    for (const preset of CAMERA_RESOLUTION_PRESETS) {
+        let streamA = null;
+        let streamB = null;
+        try {
+            streamA = await openCameraStreamForPreset(deviceIdA, preset);
+            streamB = await openCameraStreamForPreset(deviceIdB, preset);
+            await Promise.all([
+                enforceTrackResolution(streamA, preset, 'camera A'),
+                enforceTrackResolution(streamB, preset, 'camera B')
+            ]);
+            console.log(`[Camera] Using common preset ${preset.label} (${preset.width}x${preset.height}) for both cameras`);
+            return { streamA, streamB, preset };
+        } catch (error) {
+            stopStreamSafe(streamA);
+            stopStreamSafe(streamB);
+            console.warn(`[Camera] Dual preset failed (${preset.width}x${preset.height}), trying lower preset...`, error);
+        }
+    }
+
+    throw new Error('Could not start both cameras with a common supported preset');
+}
+
+async function openSingleStreamBestPreset(deviceId) {
+    for (const preset of CAMERA_RESOLUTION_PRESETS) {
+        let stream = null;
+        try {
+            stream = await openCameraStreamForPreset(deviceId, preset);
+            await enforceTrackResolution(stream, preset, 'camera A');
+            console.log(`[Camera] Using preset ${preset.label} (${preset.width}x${preset.height}) for single camera`);
+            return { stream, preset };
+        } catch (error) {
+            stopStreamSafe(stream);
+            console.warn(`[Camera] Single-camera preset failed (${preset.width}x${preset.height}), trying lower preset...`, error);
+        }
+    }
+
+    const stream = await navigator.mediaDevices.getUserMedia({
+        video: { deviceId: { exact: deviceId }, ...CAMERA_CAPTURE_CONSTRAINTS },
+        audio: false
+    });
+    return { stream, preset: null };
+}
 
 // Voice recognition
 let speechRecognition = null;
@@ -433,7 +525,8 @@ function startDiagnosticsPanel() {
 document.addEventListener('DOMContentLoaded', function() {
     initializeDOM();
     
-    modal = new bootstrap.Modal(document.getElementById('handRaiseModal'));
+    // Disable automatic focus to prevent virtual keyboard from opening on mobile
+    modal = new bootstrap.Modal(document.getElementById('handRaiseModal'), { focus: false });
     
     // When modal is hidden, reset state
     document.getElementById('handRaiseModal').addEventListener('hidden.bs.modal', function() {
@@ -535,7 +628,7 @@ function initializeApp() {
         const storedAggressiveness = Number(localStorage.getItem(FACE_FOLLOW_AGGRESSIVENESS_STORAGE_KEY));
         const initialAggressiveness = Number.isFinite(storedAggressiveness) && storedAggressiveness > 0
             ? storedAggressiveness
-            : Number(faceFollowAggressivenessRange.value || 1);
+            : Number(faceFollowAggressivenessRange.value || 1.15);
         setFaceFollowAggressiveness(initialAggressiveness);
 
         faceFollowAggressivenessRange.addEventListener('input', function() {
@@ -1856,17 +1949,9 @@ async function startCamera() {
             const idA = selectedA.deviceId;
             const idB = selectedB.deviceId;
 
-            const streamA = await navigator.mediaDevices.getUserMedia({
-                video: { deviceId: { exact: idA }, ...CAMERA_CAPTURE_CONSTRAINTS },
-                audio: false
-            });
-            const streamB = await navigator.mediaDevices.getUserMedia({
-                video: { deviceId: { exact: idB }, ...CAMERA_CAPTURE_CONSTRAINTS },
-                audio: false
-            });
-
-            await tryBoostTrackResolution(streamA, 'camera A');
-            await tryBoostTrackResolution(streamB, 'camera B');
+            const opened = await openDualStreamsWithCommonPreset(idA, idB);
+            const streamA = opened.streamA;
+            const streamB = opened.streamB;
 
             video.srcObject = streamA;
             video2.srcObject = streamB;
@@ -1887,14 +1972,17 @@ async function startCamera() {
             if (noCamera2Div) noCamera2Div.style.display = 'none';
         } else {
             // Fallback to single camera
-            const stream = await navigator.mediaDevices.getUserMedia({
-                video: selectedA
-                    ? { deviceId: { exact: selectedA.deviceId }, ...CAMERA_CAPTURE_CONSTRAINTS }
-                    : { ...CAMERA_CAPTURE_CONSTRAINTS, facingMode: 'user' },
-                audio: false
-            });
+            const openedSingle = selectedA
+                ? await openSingleStreamBestPreset(selectedA.deviceId)
+                : {
+                    stream: await navigator.mediaDevices.getUserMedia({
+                        video: { ...CAMERA_CAPTURE_CONSTRAINTS, facingMode: 'user' },
+                        audio: false
+                    }),
+                    preset: null
+                };
 
-            await tryBoostTrackResolution(stream, 'camera A');
+            const stream = openedSingle.stream;
 
             video.srcObject = stream;
             currentStream = stream;
@@ -2478,20 +2566,105 @@ function startRenderLoop() {
 
 function getAdaptiveAiInputMaxSide() {
     // Keep backend AI side proportional to current transport quality while bounded.
-    return Math.max(960, Math.min(1400, Math.round(wsCurrentMaxFrameSide * 0.85)));
+    return Math.max(1200, Math.min(1800, Math.round(wsCurrentMaxFrameSide * 0.90)));
+}
+
+function getFaceBox(face) {
+    if (!face || !Array.isArray(face.bbox) || face.bbox.length < 4) return null;
+    const x1 = Number(face.bbox[0]) || 0;
+    const y1 = Number(face.bbox[1]) || 0;
+    const x2 = Number(face.bbox[2]) || 0;
+    const y2 = Number(face.bbox[3]) || 0;
+    if (x2 <= x1 || y2 <= y1) return null;
+    return [x1, y1, x2, y2];
+}
+
+function faceIou(a, b) {
+    const x1 = Math.max(a[0], b[0]);
+    const y1 = Math.max(a[1], b[1]);
+    const x2 = Math.min(a[2], b[2]);
+    const y2 = Math.min(a[3], b[3]);
+    if (x2 <= x1 || y2 <= y1) return 0;
+    const inter = (x2 - x1) * (y2 - y1);
+    const areaA = (a[2] - a[0]) * (a[3] - a[1]);
+    const areaB = (b[2] - b[0]) * (b[3] - b[1]);
+    return inter / Math.max(1, areaA + areaB - inter);
+}
+
+function faceCenterDistanceRatio(a, b) {
+    const acx = (a[0] + a[2]) * 0.5;
+    const acy = (a[1] + a[3]) * 0.5;
+    const bcx = (b[0] + b[2]) * 0.5;
+    const bcy = (b[1] + b[3]) * 0.5;
+    const dist = Math.hypot(acx - bcx, acy - bcy);
+    const adiag = Math.hypot(a[2] - a[0], a[3] - a[1]);
+    const bdiag = Math.hypot(b[2] - b[0], b[3] - b[1]);
+    return dist / Math.max(1, Math.min(adiag, bdiag));
+}
+
+function scoreFacePriority(face) {
+    const recognized = face && face.name && face.name !== 'Unknown' ? 2 : 0;
+    const tracked = face && face.tracked ? 1 : 0;
+    const detScore = Number(face && face.det_score) || 0;
+    return recognized * 100 + tracked * 10 + detScore;
+}
+
+function dedupeFacesForDisplay(faces) {
+    if (!Array.isArray(faces) || faces.length <= 1) return Array.isArray(faces) ? faces : [];
+
+    const ordered = [...faces].sort((a, b) => scoreFacePriority(b) - scoreFacePriority(a));
+    const kept = [];
+
+    ordered.forEach((face) => {
+        const box = getFaceBox(face);
+        if (!box) return;
+
+        const sameTrack = kept.some(existing => {
+            return existing.track_id && face.track_id && String(existing.track_id) === String(face.track_id);
+        });
+        if (sameTrack) return;
+
+        const hasRecognizedAnchor = kept.some(existing => existing.name && existing.name !== 'Unknown');
+        if (hasRecognizedAnchor && (!face.name || face.name === 'Unknown')) {
+            const nearRecognized = kept.some((existing) => {
+                if (!existing.name || existing.name === 'Unknown') return false;
+                const existingBox = getFaceBox(existing);
+                if (!existingBox) return false;
+                const iou = faceIou(box, existingBox);
+                const centerRatio = faceCenterDistanceRatio(box, existingBox);
+                return iou >= 0.12 || centerRatio <= 0.95;
+            });
+            if (nearRecognized) return;
+        }
+
+        const overlaps = kept.some((existing) => {
+            const existingBox = getFaceBox(existing);
+            if (!existingBox) return false;
+            const iou = faceIou(box, existingBox);
+            const centerRatio = faceCenterDistanceRatio(box, existingBox);
+            return iou >= FACE_DUPLICATE_IOU_THRESHOLD || centerRatio <= FACE_DUPLICATE_CENTER_RATIO;
+        });
+
+        if (!overlaps) {
+            kept.push(face);
+        }
+    });
+
+    return kept;
 }
 
 function applyRecognitionResultForCamera(camera, faces, frameSize) {
     const cam = camera === 'B' ? 'B' : 'A';
     const now = performance.now();
     const hasFaces = Array.isArray(faces) && faces.length > 0;
+    const displayFaces = hasFaces ? dedupeFacesForDisplay(faces) : [];
 
     if (hasFaces) {
         if (cam === 'B') {
-            lastResultsB = faces;
+            lastResultsB = displayFaces;
             lastSourceFrameSizeB = frameSize || lastSourceFrameSizeB;
         } else {
-            lastResultsA = faces;
+            lastResultsA = displayFaces;
             lastSourceFrameSizeA = frameSize || lastSourceFrameSizeA;
         }
         lastNonEmptyResultAtByCamera[cam] = now;
@@ -2734,12 +2907,12 @@ function tuneWebSocketTransport(latencyMs) {
     const prevFrameSide = wsCurrentMaxFrameSide;
 
     // High latency: reduce transport load to preserve responsiveness.
-    if (latencyMs > 320) {
+    if (latencyMs > 420) {
         if (WS_ADAPTIVE_FPS_ENABLED) {
             targetFPS = Math.max(RECOGNITION_FPS_MIN, targetFPS - 1);
         }
-        wsCurrentMaxFrameSide = Math.max(WS_FRAME_SIDE_MIN, wsCurrentMaxFrameSide - 80);
-        wsCurrentJpegQuality = Math.max(0.45, wsCurrentJpegQuality - 0.03);
+        wsCurrentMaxFrameSide = Math.max(WS_FRAME_SIDE_MIN, wsCurrentMaxFrameSide - 40);
+        wsCurrentJpegQuality = Math.max(0.58, wsCurrentJpegQuality - 0.015);
         wsAdaptiveLastTuneAt = now;
         if (Math.abs(wsCurrentMaxFrameSide - prevFrameSide) >= 40) {
             sendWebSocketConfig();
@@ -2748,12 +2921,12 @@ function tuneWebSocketTransport(latencyMs) {
     }
 
     // Low latency: safely improve visual detail and update rate.
-    if (latencyMs < 180 && !isProcessingA && !isProcessingB) {
+    if (latencyMs < 240 && !isProcessingA && !isProcessingB) {
         if (WS_ADAPTIVE_FPS_ENABLED) {
             targetFPS = Math.min(RECOGNITION_FPS_MAX, targetFPS + 1);
         }
-        wsCurrentMaxFrameSide = Math.min(WS_FRAME_SIDE_MAX, wsCurrentMaxFrameSide + 80);
-        wsCurrentJpegQuality = Math.min(0.68, wsCurrentJpegQuality + 0.02);
+        wsCurrentMaxFrameSide = Math.min(WS_FRAME_SIDE_MAX, wsCurrentMaxFrameSide + 60);
+        wsCurrentJpegQuality = Math.min(0.74, wsCurrentJpegQuality + 0.015);
         wsAdaptiveLastTuneAt = now;
         if (Math.abs(wsCurrentMaxFrameSide - prevFrameSide) >= 40) {
             sendWebSocketConfig();
@@ -3168,16 +3341,12 @@ function showHandRaiseModal(modalInfo, faceImageData = null) {
         handSideEl.className = 'hand-side-badge';
     }
     
-    // Try to capture face image from video
-    let faceImageToShow = captureFaceImageFromVideo(modalInfo);
-    
-    // If capture failed, use provided image data
-    if (!faceImageToShow && faceImageData) {
-        faceImageToShow = faceImageData;
-    }
-    
-    // Update face image in modal
-    updateFaceImageInModal(faceImageToShow, modalInfo);
+    // Prefer provided server-cropped image (already aligned). Fall back to live capture.
+    let faceImageToShow = faceImageData || captureFaceImageFromVideo(modalInfo);
+    const shouldFlip = faceImageData ? false : true; // don't flip server images
+
+    // Update face image in modal (flip only for live captures)
+    updateFaceImageInModal(faceImageToShow, modalInfo, shouldFlip);
     
     // Show modal
     modal.show();
@@ -3262,21 +3431,10 @@ function captureFaceImageFromVideo(modalInfo, videoEl = null) {
 }
 
 // Helper function to update face image in modal
-function updateFaceImageInModal(faceImageData, modalInfo) {
+function updateFaceImageInModal(faceImageData, modalInfo, shouldFlip = true) {
     const faceImageDiv = document.getElementById('modalFaceImage');
-    
-    if (faceImageData) {
-        faceImageDiv.innerHTML = `
-            <div class="text-center">
-                <img src="${faceImageData}" class="img-fluid rounded shadow" 
-                     style="max-height: 200px; border: 3px solid #4facfe; object-fit: cover;" 
-                     alt="${modalInfo.person_name}'s Face"
-                     onerror="this.onerror=null; this.src='data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjAwIiBoZWlnaHQ9IjIwMCIgdmlld0JveD0iMCAwIDIwMCAyMDAiIGZpbGw9Im5vbmUiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PGNpcmNsZSBjeD0iMTAwIiBjeT0iMTAwIiByPSI4MCIgZmlsbD0iI0U5RUNFRiIvPjxwYXRoIGQ9Ik0xMDAgMTIwQzExNi41NjkgMTIwIDEzMCAxMDYuNTY5IDEzMCA5MEMxMzAgNzMuNDMxMSAxMTYuNTY5IDYwIDEwMCA2MEM4My40MzExIDYwIDcwIDczLjQzMTEgNzAgOTBDNzAgMTA2LjU2OSA4My40MzExIDEyMCAxMDAgMTIwWiIgZmlsbD0iI0IxQjJCMyIvPjxwYXRoIGQ9Ik02MCAxNjBDNzAgMTUwIDkwIDE1MCAxMDAgMTUwQzExMCAxNTAgMTMwIDE1MCAxNDAgMTYwIiBzdHJva2U9IiNCMUIyQjMiIHN0cm9rZS13aWR0aD0iMjAiLz48L3N2Zz4='">
-                <p class="text-muted mt-2">${modalInfo.person_name}'s Face</p>
-            </div>
-        `;
-    } else {
-        // Fallback to icon if no image
+
+    if (!faceImageData) {
         faceImageDiv.innerHTML = `
             <div class="text-center text-muted">
                 <div class="mb-3" style="font-size: 4rem; color: #4facfe;">👤</div>
@@ -3284,7 +3442,69 @@ function updateFaceImageInModal(faceImageData, modalInfo) {
                 <small class="text-muted">Live face preview unavailable</small>
             </div>
         `;
+        return;
     }
+
+    if (shouldFlip) {
+        const img = new Image();
+        img.onload = () => {
+            try {
+                const canvas = document.createElement('canvas');
+                canvas.width = img.width;
+                canvas.height = img.height;
+                const ctx = canvas.getContext('2d');
+
+                ctx.translate(canvas.width, 0);
+                ctx.scale(-1, 1);
+                ctx.drawImage(img, 0, 0);
+
+                const flippedData = canvas.toDataURL('image/jpeg', 0.9);
+
+                faceImageDiv.innerHTML = `
+                    <div class="text-center">
+                        <img src="${flippedData}" class="img-fluid rounded shadow" 
+                             style="max-height: 200px; border: 3px solid #4facfe; object-fit: cover;" 
+                             alt="${modalInfo.person_name}'s Face">
+                        <p class="text-muted mt-2">${modalInfo.person_name}'s Face</p>
+                    </div>
+                `;
+            } catch (err) {
+                console.error('Error flipping face image:', err);
+                faceImageDiv.innerHTML = `
+                    <div class="text-center">
+                        <img src="${faceImageData}" class="img-fluid rounded shadow" 
+                             style="max-height: 200px; border: 3px solid #4facfe; object-fit: cover;" 
+                             alt="${modalInfo.person_name}'s Face">
+                        <p class="text-muted mt-2">${modalInfo.person_name}'s Face</p>
+                    </div>
+                `;
+            }
+        };
+
+        img.onerror = () => {
+            console.warn('Failed to load face image for flipping, using fallback');
+            faceImageDiv.innerHTML = `
+                <div class="text-center">
+                    <img src="${faceImageData}" class="img-fluid rounded shadow" 
+                         style="max-height: 200px; border: 3px solid #4facfe; object-fit: cover;" 
+                         alt="${modalInfo.person_name}'s Face">
+                    <p class="text-muted mt-2">${modalInfo.person_name}'s Face</p>
+                </div>
+            `;
+        };
+
+        img.src = faceImageData;
+        return;
+    }
+
+    faceImageDiv.innerHTML = `
+        <div class="text-center">
+            <img src="${faceImageData}" class="img-fluid rounded shadow" 
+                 style="max-height: 200px; border: 3px solid #4facfe; object-fit: cover;" 
+                 alt="${modalInfo.person_name}'s Face">
+            <p class="text-muted mt-2">${modalInfo.person_name}'s Face</p>
+        </div>
+    `;
 }
 
 // Test modal function
@@ -3776,7 +3996,8 @@ function processVoiceCommand(command) {
     // Check for special commands
     if (command.includes('clear') || command.includes('reset')) {
         pointsInput.value = '';
-        pointsInput.focus();
+        // Don't focus to avoid showing virtual keyboard on mobile when using voice
+        if (typeof pointsInput.blur === 'function') pointsInput.blur();
         showVoiceFeedback('Points cleared', 'info');
         return;
     }
@@ -3837,7 +4058,8 @@ function processVoiceCommand(command) {
         }
         
         pointsInput.value = points;
-        pointsInput.focus();
+        // Avoid focusing input after voice update to prevent mobile virtual keyboard
+        if (typeof pointsInput.blur === 'function') pointsInput.blur();
         
         // Show visual feedback
         showVoiceFeedback(`Set to ${points} points`, 'success');
@@ -3846,10 +4068,31 @@ function processVoiceCommand(command) {
         // Play feedback sound
         playVoiceCommandSound();
 
-        // Auto-save direct phrases like "10 points".
-        if (pointsPhrase && !hasActionVerb) {
+        // Auto-save direct number-only phrases like "ten" or "ten points" (no action verbs)
+        if ((points > 0 || (command.includes('zero') && points === 0)) && !hasActionVerb) {
             showVoiceFeedback(`Awarding ${points} points...`, 'success');
-            acknowledgeHandRaise();
+
+            // Attempt to click the modal acknowledge button first to preserve UI behavior
+            try {
+                const ackBtn = document.getElementById('modalAcknowledgeBtn')
+                    || document.querySelector('.btn-acknowledge')
+                    || document.querySelector('button[data-action="acknowledge"]');
+
+                const modalEl = document.getElementById('handRaiseModal');
+                const modalVisible = modalEl && modalEl.classList && modalEl.classList.contains('show');
+                console.log('[Voice][AutoSubmit] pointsDetected=', points, 'hasActionVerb=', hasActionVerb, 'modalVisible=', modalVisible, 'ackBtn=', !!ackBtn);
+
+                if (ackBtn && modalVisible) {
+                    ackBtn.focus();
+                    ackBtn.dispatchEvent(new MouseEvent('click', { view: window, bubbles: true, cancelable: true }));
+                } else {
+                    // Fallback
+                    acknowledgeHandRaise();
+                }
+            } catch (err) {
+                console.error('Auto-submit (voice) failed:', err);
+                acknowledgeHandRaise();
+            }
         }
     } else {
         // No valid points command found

@@ -179,31 +179,132 @@
             box-shadow: 0 10px 40px rgba(0,0,0,0.3);
         }
         
-        /* Force handRaiseModal to not compress */
-        #handRaiseModal .modal-dialog {
-            max-width: 700px;
-            min-width: 600px;
-            width: 700px;
-        }
-        
-        #handRaiseModal .modal-content {
-            min-height: 500px;
-            max-height: 90vh;
+        /* Custom Modal Styles */
+        .custom-modal-overlay {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background-color: rgba(0, 0, 0, 0.5);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            z-index: 1050;
             overflow-y: auto;
-        }
-        
-        #handRaiseModal .modal-body {
-            min-height: 350px;
             padding: 20px;
+            box-sizing: border-box;
         }
-        
-        #handRaiseModal .student-info-card {
+
+        .custom-modal {
+            background-color: white;
+            border-radius: 12px;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
+            max-width: 700px;
+            width: 100%;
+            max-height: 90vh;
+            display: flex;
+            flex-direction: column;
+            position: relative;
+            animation: modalFadeIn 0.3s ease-out;
+        }
+
+        @keyframes modalFadeIn {
+            from {
+                opacity: 0;
+                transform: scale(0.9) translateY(-20px);
+            }
+            to {
+                opacity: 1;
+                transform: scale(1) translateY(0);
+            }
+        }
+
+        .custom-modal-header {
+            padding: 20px 24px;
+            background-color: #007bff;
+            color: white;
+            border-radius: 12px 12px 0 0;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-shrink: 0;
+        }
+
+        .custom-modal-title {
+            margin: 0;
+            font-size: 1.25rem;
+            font-weight: 500;
+        }
+
+        .custom-modal-close {
+            background: none;
+            border: none;
+            color: white;
+            font-size: 1.5rem;
+            cursor: pointer;
+            padding: 4px;
+            border-radius: 4px;
+            transition: background-color 0.2s;
+        }
+
+        .custom-modal-close:hover {
+            background-color: rgba(255, 255, 255, 0.2);
+        }
+
+        .custom-modal-body {
+            padding: 24px;
+            overflow-y: auto;
+            flex: 1;
+            min-height: 350px;
+        }
+
+        .student-info-card {
             min-height: 200px;
         }
-        
-        #handRaiseModal #modalFaceImage {
+
+        #modalFaceImage {
             min-width: 150px;
             min-height: 150px;
+        }
+
+        .custom-modal-footer {
+            padding: 16px 24px;
+            background-color: #f8f9fa;
+            border-radius: 0 0 12px 12px;
+            display: flex;
+            justify-content: flex-end;
+            gap: 12px;
+            flex-shrink: 0;
+            border-top: 1px solid #dee2e6;
+        }
+
+        /* Responsive adjustments */
+        @media (max-width: 768px) {
+            .custom-modal-overlay {
+                padding: 10px;
+            }
+
+            .custom-modal {
+                max-width: 95%;
+                max-height: 95vh;
+            }
+
+            .custom-modal-header,
+            .custom-modal-body,
+            .custom-modal-footer {
+                padding: 16px 20px;
+            }
+
+            .custom-modal-body {
+                min-height: 300px;
+            }
+        }
+
+        /* Prevent body scroll when modal is open */
+        body.modal-open {
+            overflow: hidden;
+            padding-right: 0; /* Prevent layout shift */
         }
         
         .hand-raise-icon {
@@ -269,22 +370,22 @@
             background: rgba(255, 255, 255, 0.8);
             z-index: 4;
         }
-        /* Responsive adjustments for handRaiseModal */
+        /* Responsive adjustments for custom modal */
         @media (max-width: 768px) {
-            #handRaiseModal .modal-dialog {
+            .custom-modal {
                 max-width: 95%;
                 min-width: 320px;
                 width: 95%;
                 margin: 10px auto;
             }
-            
-            #handRaiseModal .modal-body {
+
+            .custom-modal-body {
                 min-height: 400px;
             }
         }
-        
+
         @media (min-width: 769px) {
-            #handRaiseModal .modal-dialog {
+            .custom-modal {
                 margin: 30px auto;
             }
         }

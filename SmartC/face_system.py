@@ -55,6 +55,17 @@ class FaceTracker:
         if emb1 is None or emb2 is None:
             return 1.0
         return 1 - np.dot(emb1, emb2) / (np.linalg.norm(emb1) * np.linalg.norm(emb2) + 1e-6)
+
+    @staticmethod
+    def center_distance_ratio(box1, box2):
+        c1x = (box1[0] + box1[2]) * 0.5
+        c1y = (box1[1] + box1[3]) * 0.5
+        c2x = (box2[0] + box2[2]) * 0.5
+        c2y = (box2[1] + box2[3]) * 0.5
+        dist = np.hypot(c1x - c2x, c1y - c2y)
+        d1 = max(1.0, np.hypot(box1[2] - box1[0], box1[3] - box1[1]))
+        d2 = max(1.0, np.hypot(box2[2] - box2[0], box2[3] - box2[1]))
+        return dist / max(1.0, min(d1, d2))
     
     def update(self, detections):
         self.frame_count += 1
@@ -114,12 +125,20 @@ class FaceTracker:
             
             for j, det in enumerate(detections):
                 iou_score = self.iou(track_bbox, det['bbox'])
+                center_ratio = self.center_distance_ratio(track_bbox, det['bbox'])
+                center_score = max(0.0, 1.0 - min(1.0, center_ratio / max(0.12, self.max_distance)))
                 
                 emb_distance = 1.0
+                emb_available = False
                 if track_emb is not None and det.get('emb') is not None:
                     emb_distance = self.cosine_distance(track_emb, det['emb'])
+                    emb_available = True
                 
-                combined_score = iou_score * 0.7 + (1 - emb_distance) * 0.3
+                if emb_available:
+                    combined_score = iou_score * 0.50 + (1 - emb_distance) * 0.30 + center_score * 0.20
+                else:
+                    # In fast mode embeddings may be missing, so rely more on geometry.
+                    combined_score = iou_score * 0.65 + center_score * 0.35
                 cost_matrix[i, j] = combined_score
         
         matches = []
@@ -130,7 +149,9 @@ class FaceTracker:
             best_score = -1
             
             for j in range(len(detections)):
-                if j not in used_detections and cost_matrix[i, j] > 0.3:
+                det_emb = detections[j].get('emb')
+                min_score = 0.22 if det_emb is None else 0.28
+                if j not in used_detections and cost_matrix[i, j] >= min_score:
                     if cost_matrix[i, j] > best_score:
                         best_score = cost_matrix[i, j]
                         best_match = j
@@ -179,9 +200,10 @@ class FaceTracker:
         movement = np.hypot(new_cx - old_cx, new_cy - old_cy)
         old_diag = max(1.0, np.hypot(old_bbox[2] - old_bbox[0], old_bbox[3] - old_bbox[1]))
         motion_ratio = min(1.0, movement / (old_diag * 0.30))
-        alpha = 0.28 + (0.62 * (motion_ratio ** 0.85))
-        if motion_ratio > 0.78:
-            alpha = max(alpha, 0.93)
+        # Faster follow while preserving some smoothing at low motion.
+        alpha = 0.42 + (0.50 * (motion_ratio ** 0.80))
+        if motion_ratio > 0.62:
+            alpha = max(alpha, 0.97)
         
         smoothed_bbox = [
             old_bbox[0] * (1 - alpha) + new_bbox[0] * alpha,
@@ -353,7 +375,7 @@ class HandDetection:
         return True, (wrist_x, wrist_y), is_open
 
 class FaceRecognitionSystem:
-    def __init__(self, model_name='buffalo_l', db_path='face_database.pkl', fast_mode=False, detection_interval=3, detection_resize=320, verbose=False):
+    def __init__(self, model_name='buffalo_l', db_path='face_database.pkl', fast_mode=False, detection_interval=3, detection_resize=320, verbose=False, auto_tune_threshold=False):
         self.verbose = bool(verbose)
         print("=" * 50)
         print("INITIALIZING FACE RECOGNITION SYSTEM - REVISED TRACKING")
@@ -369,13 +391,12 @@ class FaceRecognitionSystem:
             print(f"[ERROR] Failed to load face model: {e}")
             raise
 
-        # Keep stream display quality high while AI gets a stable input size.
-        # Lower default side improves real-time responsiveness in crowded scenes.
-        self.ai_input_max_side_default = 960
+        # Keep enough AI detail for back-row/far-seat face detection.
+        self.ai_input_max_side_default = 1280
         self.ai_input_max_side_by_camera = {
-            'camera1': 960,
-            'camera2': 960,
-            'single': 960
+            'camera1': 1280,
+            'camera2': 1280,
+            'single': 1280
         }
 
         # Fast detection mode: use MediaPipe face detector for quick bbox-only detection
@@ -387,7 +408,7 @@ class FaceRecognitionSystem:
         if self.fast_mode:
             try:
                 self._mp_face_detector = mp.solutions.face_detection.FaceDetection(
-                    model_selection=1, min_detection_confidence=0.4
+                    model_selection=1, min_detection_confidence=0.50
                 )
                 print("[INIT] MediaPipe fast face detector initialized")
             except Exception as e:
@@ -406,6 +427,14 @@ class FaceRecognitionSystem:
         self.registration_threshold = 0.7
         self.unknown_retry_interval_frames = 3
         self.max_new_recognitions_per_frame = 6
+        # Detection calibration for crowded/noisy classroom backgrounds.
+        self.min_det_score_fast = 0.58
+        self.min_det_score_full = 0.52
+        self.min_face_side_px = 16
+        self.min_face_area_ratio = 0.00006
+        self.max_face_area_ratio = 0.45
+        self.face_nms_iou_threshold = 0.46
+        self.tracker_max_disappeared = 8
         
         self.recognition_cache = {}
         self.cache_timeout = 10.0
@@ -433,6 +462,13 @@ class FaceRecognitionSystem:
         
         print("[INIT] System ready! Improved tracking active.")
         print("=" * 50)
+        # Optionally auto-tune recognition thresholds from DB statistics
+        if auto_tune_threshold:
+            try:
+                tune_info = self.tune_recognition_thresholds()
+                print(f"[TUNER] Auto-tuned recognition_threshold={tune_info.get('recognition_threshold'):.3f}, margin={tune_info.get('recognition_margin_threshold'):.3f}")
+            except Exception as e:
+                print(f"[TUNER] Auto-tune failed: {e}")
 
     def _log(self, message):
         if self.verbose:
@@ -478,6 +514,110 @@ class FaceRecognitionSystem:
         scale_x = w / float(new_w)
         scale_y = h / float(new_h)
         return resized, scale_x, scale_y
+
+    def _is_valid_face_bbox(self, bbox, frame_shape):
+        """Reject tiny/implausible boxes that often come from false positives."""
+        if bbox is None:
+            return False
+
+        try:
+            if isinstance(bbox, np.ndarray):
+                x1, y1, x2, y2 = bbox.astype(float)
+            else:
+                x1, y1, x2, y2 = [float(v) for v in bbox]
+        except Exception:
+            return False
+
+        h, w = frame_shape[:2]
+        bw = max(0.0, x2 - x1)
+        bh = max(0.0, y2 - y1)
+        if bw < self.min_face_side_px or bh < self.min_face_side_px:
+            return False
+
+        frame_area = float(max(1, h * w))
+        box_area_ratio = (bw * bh) / frame_area
+        if box_area_ratio < self.min_face_area_ratio or box_area_ratio > self.max_face_area_ratio:
+            return False
+
+        aspect = bw / max(1.0, bh)
+        if aspect < 0.55 or aspect > 1.85:
+            return False
+
+        return True
+
+    def _apply_bbox_nms(self, detections):
+        """Apply IoU NMS to collapse overlapping duplicate detections into one box."""
+        if not detections or len(detections) <= 1:
+            return detections or []
+
+        ordered = sorted(
+            detections,
+            key=lambda d: (float(d.get('det_score') or 0.0),
+                           float((d['bbox'][2] - d['bbox'][0]) * (d['bbox'][3] - d['bbox'][1]))),
+            reverse=True
+        )
+
+        kept = []
+        for det in ordered:
+            bbox = det.get('bbox')
+            if bbox is None:
+                continue
+
+            is_duplicate = False
+            for chosen in kept:
+                chosen_bbox = chosen.get('bbox')
+                if chosen_bbox is None:
+                    continue
+                if FaceTracker.iou(bbox, chosen_bbox) >= self.face_nms_iou_threshold:
+                    is_duplicate = True
+                    break
+
+            if not is_duplicate:
+                kept.append(det)
+
+        return kept
+
+    def _suppress_duplicate_tracks_in_results(self, results):
+        """Collapse duplicate boxes (same person / strong overlap) into a single best result."""
+        if not results or len(results) <= 1:
+            return results or []
+
+        def _priority(face):
+            recognized = 1 if face.get('name') not in (None, '', 'Unknown') else 0
+            tracked = 1 if face.get('tracked') else 0
+            conf = float(face.get('confidence') or 0.0)
+            det = float(face.get('det_score') or 0.0)
+            return (recognized * 100.0) + (tracked * 10.0) + conf + (det * 0.5)
+
+        ordered = sorted(results, key=_priority, reverse=True)
+        kept = []
+        for face in ordered:
+            bbox = face.get('bbox')
+            if bbox is None or len(bbox) < 4:
+                continue
+
+            is_duplicate = False
+            for existing in kept:
+                existing_bbox = existing.get('bbox')
+                if existing_bbox is None or len(existing_bbox) < 4:
+                    continue
+
+                same_identity = (
+                    (face.get('id_number') and existing.get('id_number') and face.get('id_number') == existing.get('id_number') and face.get('id_number') != 'N/A')
+                    or
+                    (face.get('name') and existing.get('name') and face.get('name') == existing.get('name') and face.get('name') != 'Unknown')
+                )
+
+                overlap = FaceTracker.iou(bbox, existing_bbox)
+                center_ratio = FaceTracker.center_distance_ratio(bbox, existing_bbox)
+                if overlap >= 0.52 or center_ratio <= 0.55 or (same_identity and (overlap >= 0.18 or center_ratio <= 0.95)):
+                    is_duplicate = True
+                    break
+
+            if not is_duplicate:
+                kept.append(face)
+
+        return kept
     
     def load_database(self):
         if os.path.exists(self.db_path):
@@ -586,14 +726,22 @@ class FaceRecognitionSystem:
                     except Exception:
                         score = 0.0
 
+                    if score < self.min_det_score_fast:
+                        continue
+
+                    candidate_bbox = np.array([x1o, y1o, x2o, y2o])
+                    if not self._is_valid_face_bbox(candidate_bbox, frame.shape):
+                        continue
+
                     # Do not compute embedding here; do lazy extraction when recognition needed
                     results.append({
-                        'bbox': np.array([x1o, y1o, x2o, y2o]),
+                        'bbox': candidate_bbox,
                         'landmarks': None,
                         'embedding': None,
                         'det_score': score
                     })
 
+            results = self._apply_bbox_nms(results)
             self._log(f"[FACE DETECT - FAST] Found {len(results)} face(s)")
             return results
 
@@ -632,7 +780,7 @@ class FaceRecognitionSystem:
             embedding = face.normed_embedding
             detection_score = face.det_score
 
-            if detection_score > 0.45:
+            if detection_score >= self.min_det_score_full and self._is_valid_face_bbox(bbox, frame.shape):
                 results.append({
                     'bbox': bbox,
                     'landmarks': landmarks,
@@ -640,6 +788,7 @@ class FaceRecognitionSystem:
                     'det_score': detection_score
                 })
 
+        results = self._apply_bbox_nms(results)
         self._log(f"[FACE DETECT] Found {len(results)} face(s)")
         return results
     
@@ -924,6 +1073,42 @@ class FaceRecognitionSystem:
                 best_emb = emb
 
         return best_emb
+
+    def _zoom_crop_and_recognize(self, frame, bbox, section_name=None, pad_candidates=(0.12, 0.28, 0.45)):
+        """Try multiple padded crops (zoomed/cropped) around `bbox`, extract embeddings
+        and return the best recognition result found. Returns a recognition dict.
+        """
+        if frame is None or bbox is None:
+            return None
+
+        best_result = None
+        best_conf = -1.0
+
+        for pad in pad_candidates:
+            emb = self._extract_embedding_from_crop(frame, bbox, pad_ratio=pad)
+            if emb is None:
+                continue
+            res = self._recognize_single_face(emb, section_name)
+            conf = float(res.get('confidence', 0.0) or 0.0)
+            if conf > best_conf:
+                best_conf = conf
+                best_result = res
+
+            # If we already have a strong match, stop early.
+            if best_conf >= max(self.recognition_threshold, 0.60):
+                break
+
+        # Final fallback: try extracting from full frame near bbox
+        if best_result is None or best_conf < max(self.recognition_threshold, 0.45):
+            emb_full = self._extract_embedding_from_full_frame_near_bbox(frame, bbox)
+            if emb_full is not None:
+                res_full = self._recognize_single_face(emb_full, section_name)
+                conf_full = float(res_full.get('confidence', 0.0) or 0.0)
+                if conf_full > best_conf:
+                    best_conf = conf_full
+                    best_result = res_full
+
+        return best_result
     
     def recognize_faces_with_tracking(self, frame, section_name=None, session_id=None, camera_slot='single', modal_session_id=None, frame_ts=None, ai_input_max_side=None):
         self._log(f"\n[RECOGNITION] Starting recognition, session: {session_id}")
@@ -935,7 +1120,7 @@ class FaceRecognitionSystem:
         
         if session_id not in self.session_tracking:
             self.session_tracking[session_id] = {
-                'tracker': FaceTracker(max_disappeared=90, iou_threshold=0.4, max_distance=0.5),
+                'tracker': FaceTracker(max_disappeared=self.tracker_max_disappeared, iou_threshold=0.4, max_distance=0.5),
                 'last_cleanup': time.time(),
                 'recognized_tracks': {},
                 'unknown_tracks': {},
@@ -1249,6 +1434,24 @@ class FaceRecognitionSystem:
                         embedding = live_track.get('emb')
 
             result = self._recognize_single_face(embedding, section_name)
+
+            # If initial recognition is weak or unknown, try zoom/crop re-recognition to improve accuracy
+            try:
+                weak_confidence_thresh = max(self.recognition_threshold, 0.45)
+                current_conf = float(result.get('confidence', 0.0) or 0.0)
+                if result.get('name') in (None, 'Unknown') or current_conf < weak_confidence_thresh:
+                    face_item = face_data.get('face') or {}
+                    bbox_for_zoom = face_item.get('bbox') if isinstance(face_item, dict) else None
+                    zoom_result = None
+                    if bbox_for_zoom is not None:
+                        zoom_result = self._zoom_crop_and_recognize(frame, bbox_for_zoom, section_name)
+                    # If zooming produced a better confidence, use it
+                    if zoom_result is not None and float(zoom_result.get('confidence', 0.0) or 0.0) > current_conf:
+                        result = zoom_result
+            except Exception:
+                # Fail-safe: ignore zoom failures and keep original result
+                pass
+
             optimization_stats['recognized_count'] += 1
             recognitions_this_frame += 1
 
@@ -1289,6 +1492,10 @@ class FaceRecognitionSystem:
                 ((optimization_stats['total_faces'] - optimization_stats['recognized_count']) / 
                  optimization_stats['total_faces']) * 100, 1
             )
+
+        # Final safeguard: collapse duplicate tracks in a single frame.
+        results = self._suppress_duplicate_tracks_in_results(results)
+        optimization_stats['total_faces'] = len(results)
         
         self._log(f"[RECOGNITION] Results: {len(results)} faces, {optimization_stats['recognized_count']} recognized")
         self._log(f"[TRACKING] Track IDs: {[r.get('track_id') for r in results]}")
@@ -1402,13 +1609,22 @@ class FaceRecognitionSystem:
             best_id_number = "N/A"
             best_section = None
             best_similarity = 0.0
-        
-        self._log(f"[RECOG SINGLE] Result: {best_name} ({best_similarity:.3f})")
+        # Calibrate confidence relative to current recognition threshold so callers
+        # can reason about probability-like scores. This maps similarity -> [0,1]
+        try:
+            denom = max(1e-6, 1.0 - float(self.recognition_threshold))
+            calibrated = (float(best_similarity) - float(self.recognition_threshold)) / denom
+            calibrated_confidence = float(max(0.0, min(1.0, calibrated)))
+        except Exception:
+            calibrated_confidence = float(best_similarity) if best_similarity > 0 else 0.0
+
+        self._log(f"[RECOG SINGLE] Result: {best_name} ({best_similarity:.3f}), calibrated={calibrated_confidence:.3f}")
         return {
             'name': best_name,
             'id_number': best_id_number,
             'section': best_section if best_section else 'Unknown',
             'confidence': float(best_similarity) if best_similarity > 0 else 0.0,
+            'calibrated_confidence': calibrated_confidence,
             'matched_id': best_match
         }
     
@@ -1426,6 +1642,103 @@ class FaceRecognitionSystem:
             return False, f"ID number '{id_number}' already exists in section '{section}'"
         
         return True, "ID number is valid"
+
+    def tune_recognition_thresholds(self, clamp_min=0.25, clamp_max=0.75, verbose=False):
+        """Estimate good recognition threshold and margin from the database.
+
+        This computes intra-class similarities (how well samples match their
+        own average) and inter-class similarities between different persons.
+        It then suggests thresholds halfway between mean intra and max inter
+        similarities, clamped to sensible bounds.
+        """
+        sections = self.face_database.get('sections', {})
+        avg_embeddings = []
+        persons = []
+
+        # Collect avg embeddings
+        for sname, sec in sections.items():
+            for pid, pdata in sec.items():
+                avg = pdata.get('avg_embedding') or pdata.get('avg_emb')
+                if avg is None:
+                    # try to compute avg from samples if available
+                    samples = pdata.get('embeddings') or pdata.get('samples') or []
+                    if samples:
+                        try:
+                            arrs = [np.asarray(x, dtype=np.float32) for x in samples if x is not None]
+                            if arrs:
+                                avg = np.mean(np.vstack(arrs), axis=0)
+                        except Exception:
+                            avg = None
+                if avg is not None:
+                    a = np.asarray(avg, dtype=np.float32)
+                    n = np.linalg.norm(a)
+                    if n > 1e-8:
+                        avg_embeddings.append(a / n)
+                        persons.append((sname, pid))
+
+        if len(avg_embeddings) < 2:
+            return {'success': False, 'reason': 'Not enough persons to tune', 'recognition_threshold': self.recognition_threshold, 'recognition_margin_threshold': self.recognition_margin_threshold}
+
+        # compute inter-class similarities
+        sims = []
+        for i in range(len(avg_embeddings)):
+            for j in range(i + 1, len(avg_embeddings)):
+                sims.append(float(np.dot(avg_embeddings[i], avg_embeddings[j])))
+
+        inter_mean = float(np.mean(sims)) if sims else 0.0
+        inter_max = float(np.max(sims)) if sims else 0.0
+        inter_std = float(np.std(sims)) if sims else 0.0
+
+        # compute intra-class mean similarity (approx) by comparing stored embeddings to avg
+        intra_sims = []
+        for sname, sec in sections.items():
+            for pid, pdata in sec.items():
+                samples = pdata.get('embeddings') or pdata.get('samples') or []
+                avg = pdata.get('avg_embedding')
+                if avg is None or not samples:
+                    continue
+                try:
+                    avg_arr = np.asarray(avg, dtype=np.float32)
+                    n = np.linalg.norm(avg_arr)
+                    if n <= 1e-8:
+                        continue
+                    avg_arr = avg_arr / n
+                    for s in samples:
+                        if s is None:
+                            continue
+                        s_arr = np.asarray(s, dtype=np.float32)
+                        sn = np.linalg.norm(s_arr)
+                        if sn <= 1e-8:
+                            continue
+                        s_arr = s_arr / sn
+                        intra_sims.append(float(np.dot(avg_arr, s_arr)))
+                except Exception:
+                    continue
+
+        intra_mean = float(np.mean(intra_sims)) if intra_sims else 0.0
+        intra_std = float(np.std(intra_sims)) if intra_sims else 0.0
+
+        # Candidate threshold: midpoint between mean intra and max inter to separate classes
+        candidate = (intra_mean + inter_max) / 2.0
+        # Slight bias towards safety: ensure candidate is not below inter_max
+        candidate = max(candidate, inter_max + 0.01)
+        candidate = max(clamp_min, min(clamp_max, candidate))
+
+        # Margin suggestion: fraction of intra-inter gap, but at least small default
+        gap = max(0.0, intra_mean - inter_mean)
+        margin_candidate = max(self.recognition_margin_threshold, min(0.12, gap * 0.25))
+
+        # Apply tuning
+        old_thresh = self.recognition_threshold
+        old_margin = self.recognition_margin_threshold
+        self.recognition_threshold = float(candidate)
+        self.recognition_margin_threshold = float(margin_candidate)
+
+        if verbose:
+            print(f"[TUNER] intra_mean={intra_mean:.3f} (std={intra_std:.3f}), inter_mean={inter_mean:.3f} (max={inter_max:.3f}, std={inter_std:.3f})")
+            print(f"[TUNER] Proposed threshold={candidate:.3f}, margin={margin_candidate:.3f} (old {old_thresh:.3f}/{old_margin:.3f})")
+
+        return {'success': True, 'recognition_threshold': self.recognition_threshold, 'recognition_margin_threshold': self.recognition_margin_threshold, 'intra_mean': intra_mean, 'inter_mean': inter_mean, 'inter_max': inter_max}
     
     def start_registration(self, session_id, person_name, id_number, section_name, samples_per_angle=5):
         try:
@@ -1433,8 +1746,8 @@ class FaceRecognitionSystem:
         except (TypeError, ValueError):
             return {'success': False, 'message': 'Samples per angle must be a valid number'}
 
-        if samples_per_angle < 15 or samples_per_angle > 50:
-            return {'success': False, 'message': 'Samples per angle must be between 15 and 50'}
+        if samples_per_angle < 8 or samples_per_angle > 40:
+            return {'success': False, 'message': 'Samples per angle must be between 8 and 40'}
 
         is_valid, message = self.validate_id_number(id_number)
         if not is_valid:
@@ -1474,16 +1787,106 @@ class FaceRecognitionSystem:
             return {'success': False, 'message': 'No active registration found'}
         
         registration = self.active_registrations[session_id]
-        
-        faces = self.detect_faces(frame)
+
+        # Keep enrollment responsive: run detection on a reduced working frame,
+        # then map bbox/landmarks back to original coordinates.
+        work_frame = frame
+        scale_x = 1.0
+        scale_y = 1.0
+        try:
+            fh, fw = frame.shape[:2]
+            max_side = max(fh, fw)
+            target_max_side = 960
+            if max_side > target_max_side:
+                ratio = target_max_side / float(max_side)
+                new_w = max(1, int(round(fw * ratio)))
+                new_h = max(1, int(round(fh * ratio)))
+                work_frame = cv2.resize(frame, (new_w, new_h), interpolation=cv2.INTER_AREA)
+                scale_x = fw / float(new_w)
+                scale_y = fh / float(new_h)
+        except Exception:
+            work_frame = frame
+            scale_x = 1.0
+            scale_y = 1.0
+
+        # Registration prefers direct detector output (with embeddings) for speed and reliability.
+        try:
+            rgb_work = cv2.cvtColor(work_frame, cv2.COLOR_BGR2RGB)
+            raw_faces = self.app.get(rgb_work)
+        except Exception:
+            raw_faces = []
+
+        faces = []
+        for det in raw_faces:
+            det_score = float(getattr(det, 'det_score', 0.0) or 0.0)
+            if det_score < 0.35:
+                continue
+
+            bbox_small = np.array(getattr(det, 'bbox', [0, 0, 0, 0]), dtype=np.float32)
+            if bbox_small.size < 4:
+                continue
+
+            x1, y1, x2, y2 = bbox_small[:4]
+            bbox = np.array([
+                int(round(x1 * scale_x)),
+                int(round(y1 * scale_y)),
+                int(round(x2 * scale_x)),
+                int(round(y2 * scale_y))
+            ])
+
+            # Keep enrollment permissive for distant/angled faces, but reject degenerate boxes.
+            bw = max(0, int(bbox[2] - bbox[0]))
+            bh = max(0, int(bbox[3] - bbox[1]))
+            if bw < 14 or bh < 14:
+                continue
+
+            landmarks = getattr(det, 'kps', None)
+            if landmarks is not None:
+                lm = np.array(landmarks, dtype=np.float32)
+                lm[:, 0] *= scale_x
+                lm[:, 1] *= scale_y
+                landmarks = lm
+
+            faces.append({
+                'bbox': bbox,
+                'landmarks': landmarks,
+                'embedding': getattr(det, 'normed_embedding', None),
+                'det_score': det_score
+            })
+
         if not faces:
             return {'success': False, 'message': 'No face detected'}
         
         face = max(faces, key=lambda f: (f['bbox'][2] - f['bbox'][0]) * (f['bbox'][3] - f['bbox'][1]))
+
+        # Remap detection coordinates to original frame for crop/extraction and UI overlay.
+        if scale_x != 1.0 or scale_y != 1.0:
+            bbox = face.get('bbox')
+            if bbox is not None and len(bbox) >= 4:
+                if isinstance(bbox, np.ndarray):
+                    x1, y1, x2, y2 = bbox.astype(float)
+                else:
+                    x1, y1, x2, y2 = [float(v) for v in bbox]
+                face['bbox'] = np.array([
+                    int(round(x1 * scale_x)),
+                    int(round(y1 * scale_y)),
+                    int(round(x2 * scale_x)),
+                    int(round(y2 * scale_y))
+                ])
+
+            landmarks = face.get('landmarks')
+            if landmarks is not None:
+                try:
+                    lm = np.array(landmarks, dtype=np.float32)
+                    lm[:, 0] *= scale_x
+                    lm[:, 1] *= scale_y
+                    face['landmarks'] = lm
+                except Exception:
+                    pass
         
         embedding = face.get('embedding')
 
-        # If in fast_mode and embedding missing, extract embedding from the cropped face
+        # If embedding is unexpectedly missing, extract from cropped face as fallback.
         if embedding is None and self.fast_mode:
             try:
                 bbox = face.get('bbox')
@@ -1506,6 +1909,34 @@ class FaceRecognitionSystem:
                         embedding = None
             except Exception:
                 embedding = None
+
+        # Accept only valid numeric embeddings; do not count invalid samples.
+        if embedding is None:
+            return {
+                'success': False,
+                'message': 'Face detected but feature extraction failed. Please hold still and ensure your face is well lit.'
+            }
+
+        try:
+            emb_arr = np.asarray(embedding, dtype=np.float32)
+        except Exception:
+            emb_arr = None
+
+        if emb_arr is None or emb_arr.size == 0 or not np.all(np.isfinite(emb_arr)):
+            return {
+                'success': False,
+                'message': 'Invalid face features captured. Please align your face and try again.'
+            }
+
+        emb_norm = float(np.linalg.norm(emb_arr))
+        if emb_norm <= 1e-8:
+            return {
+                'success': False,
+                'message': 'Low-quality face sample. Please face the camera directly and try again.'
+            }
+
+        # Keep embedding normalized for stable averaging at finish.
+        embedding = emb_arr / emb_norm
         current_angle = registration['current_angle']
         
         registration['angles'][current_angle].append(embedding)
@@ -1566,12 +1997,34 @@ class FaceRecognitionSystem:
         id_number = registration['id_number']
         
         all_embeddings = []
+        angles_collected = {}
         for angle in ['front', 'left', 'right']:
-            all_embeddings.extend(registration['angles'][angle])
+            valid_angle_embs = []
+            for emb in registration['angles'][angle]:
+                try:
+                    arr = np.asarray(emb, dtype=np.float32)
+                except Exception:
+                    continue
+                if arr.size == 0 or not np.all(np.isfinite(arr)):
+                    continue
+                norm = float(np.linalg.norm(arr))
+                if norm <= 1e-8:
+                    continue
+                valid_angle_embs.append(arr / norm)
+
+            angles_collected[angle] = len(valid_angle_embs)
+            all_embeddings.extend(valid_angle_embs)
         
         if len(all_embeddings) == 0:
             del self.active_registrations[session_id]
-            return {'success': False, 'message': 'No samples collected'}
+            return {'success': False, 'message': 'No valid face samples were collected. Please retry enrollment.'}
+
+        min_required = max(9, int(registration.get('samples_per_angle', 15)))
+        if len(all_embeddings) < min_required:
+            return {
+                'success': False,
+                'message': f'Insufficient valid samples ({len(all_embeddings)}/{min_required}). Please capture more stable face angles before finishing.'
+            }
         
         avg_embedding = np.mean(all_embeddings, axis=0)
         avg_embedding = avg_embedding / np.linalg.norm(avg_embedding)
@@ -1590,7 +2043,7 @@ class FaceRecognitionSystem:
                 'section': section_name,
                 'samples_per_angle': registration['samples_per_angle'],
                 'total_samples': len(all_embeddings),
-                'angles_collected': {angle: len(embeds) for angle, embeds in registration['angles'].items()}
+                'angles_collected': angles_collected
             }
         }
         

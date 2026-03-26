@@ -512,6 +512,9 @@
                 <i class="fas fa-bars"></i>
             </button>
         </div>
+ <a href="/dashboard" class="btn me-2 custom-back-btn">
+    <i class="fas fa-home me-2"></i>Go back
+</a>
     </header>
 
     <!-- Horizontal Stats Bar -->
@@ -576,9 +579,7 @@
                     <i class="fas fa-search me-2"></i>Live Face Recognition with Hand Detection
                 </h1>
                         <div>
-                            <a href="/dashboard" class="btn btn-outline-secondary me-2">
-                                <i class="fas fa-home me-2"></i>Go back
-                            </a>
+
                             <button id="toggleCamera" class="btn btn-primary">
                                 <i class="fas fa-play me-2"></i>Start Camera
                             </button>
@@ -876,6 +877,10 @@
                     <i class="fas fa-vial"></i><span>Test Hand Raise Modal</span>
                 </button>
 
+                <button class="quick-btn btn btn-dark w-100 mb-3" data-bs-toggle="modal" data-bs-target="#modalScrollDemo">
+                    <i class="fas fa-up-down"></i><span>Open Scroll Demo Modal</span>
+                </button>
+
                 <hr class="my-3">
 
                 <h6 class="mb-3"><i class="fas fa-keyboard me-2"></i>Keyboard Shortcuts</h6>
@@ -910,27 +915,70 @@
         <button id="acknowledgeStudentsBtn"></button>
     </div>
 
-    <!-- Hand Raise Modal - Compact -->
+    <!-- Responsive Modal Component -->
     <style>
+        body.modal-open {
+            overflow: hidden;
+        }
+
+        /* Neutralize legacy modal sizing rules loaded from features.css */
+        .modal .modal-content {
+            width: 100%;
+            max-width: none;
+            margin: 0;
+            padding: 0;
+        }
+
+        .responsive-modal .modal-dialog {
+            width: min(95vw, 780px);
+            max-width: 780px;
+            margin: 1rem auto;
+            height: auto;
+        }
+
+        .responsive-modal .modal-content {
+            display: flex;
+            flex-direction: column;
+            max-height: 90vh;
+            width: 100%;
+            overflow: hidden;
+        }
+
+        .responsive-modal .modal-header,
+        .responsive-modal .modal-footer {
+            flex: 0 0 auto;
+            position: relative;
+            z-index: 2;
+        }
+
+        .responsive-modal .modal-body {
+            flex: 1 1 auto;
+            min-height: 0;
+            overflow-y: auto;
+            overflow-x: hidden;
+            padding: 1rem;
+        }
+
         #handRaiseModal .modal-dialog {
-            max-width: 75vw !important;
-            width: 20vw !important;
+            width: min(92vw, 620px);
         }
-        #handRaiseModal .modal-content {
-            width: 100% !important;
+
+        #studentsListModal .modal-dialog {
+            width: min(95vw, 1200px);
         }
-    </style>
-    <style>
-        /* Responsive Hand Raise Modal - Compact Version */
-        #handRaiseModal .modal-dialog {
-            max-width: 550px;
-            margin: 1.75rem auto;
+
+        #manualAttendanceModal .modal-dialog {
+            width: min(96vw, 1320px);
         }
-        
+
+        #modalScrollDemo .modal-dialog {
+            width: min(92vw, 760px);
+        }
+
         @media (max-width: 768px) {
-            #handRaiseModal .modal-dialog {
-                max-width: 95%;
-                margin: 0.5rem;
+            .responsive-modal .modal-dialog {
+                width: calc(100vw - 1rem);
+                margin: 0.5rem auto;
             }
             
             #handRaiseModal .modal-body .row {
@@ -947,23 +995,9 @@
                 min-width: 100px;
             }
         }
-        
-        @media (min-width: 992px) {
-            #handRaiseModal .modal-dialog {
-                max-width: 600px;
-            }
-        }
-        
-        @media (min-width: 1200px) {
-            #handRaiseModal .modal-dialog {
-                max-width: 650px;
-            }
-        }
-        
+
         #handRaiseModal .modal-body {
             padding: 1.25rem;
-            overflow-x: hidden;
-            overflow-y: auto;
         }
         
         #handRaiseModal #modalFaceImage {
@@ -1001,8 +1035,8 @@
         }
     </style>
     
-    <div id="handRaiseModal" class="modal fade" tabindex="-1" aria-hidden="true">
-        <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
+    <div id="handRaiseModal" class="modal fade responsive-modal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
             <div class="modal-content">
                 <div class="modal-header bg-primary text-white">
                     <h5 class="modal-title">
@@ -1073,14 +1107,8 @@
     </div>
 
     <!-- Students List Modal -->
-    <style>
-        #studentsListModal .modal-dialog {
-            max-width: 85vw !important;
-            width: 85vw !important;
-        }
-    </style>
-    <div id="studentsListModal" class="modal fade" tabindex="-1" aria-hidden="true">
-        <div class="modal-dialog modal-xl" style="max-width: 85vw !important;">
+    <div id="studentsListModal" class="modal fade responsive-modal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-xl">
             <div class="modal-content">
                 <div class="modal-header bg-info text-white">
                     <h5 class="modal-title">
@@ -1125,8 +1153,8 @@
     </div>
 
     <!-- Manual Attendance Modal -->
-    <div id="manualAttendanceModal" class="modal fade" tabindex="-1" aria-hidden="true">
-        <div class="modal-dialog modal-xl" style="max-width: 90vw;">
+    <div id="manualAttendanceModal" class="modal fade responsive-modal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-xl">
             <div class="modal-content">
                 <div class="modal-header bg-primary text-white">
                     <h5 class="modal-title">
@@ -1179,6 +1207,68 @@
                             </tbody>
                         </table>
                     </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Scroll Demo Modal -->
+    <div id="modalScrollDemo" class="modal fade responsive-modal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header bg-dark text-white">
+                    <h5 class="modal-title">
+                        <i class="fas fa-arrows-up-down me-2"></i>Responsive Scroll Demo
+                    </h5>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="mb-3">This modal demonstrates fixed header and footer with a scrollable body only.</p>
+                    <div class="row g-3">
+                        <div class="col-12 col-md-6">
+                            <div class="card h-100">
+                                <div class="card-body">
+                                    <h6 class="card-title">Section A</h6>
+                                    <p class="mb-2">Long sample content block 1.</p>
+                                    <p class="mb-2">Long sample content block 2.</p>
+                                    <p class="mb-2">Long sample content block 3.</p>
+                                    <p class="mb-2">Long sample content block 4.</p>
+                                    <p class="mb-2">Long sample content block 5.</p>
+                                    <p class="mb-0">Long sample content block 6.</p>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="col-12 col-md-6">
+                            <div class="card h-100">
+                                <div class="card-body">
+                                    <h6 class="card-title">Section B</h6>
+                                    <ul class="mb-0 ps-3">
+                                        <li>Scrollable item 1</li>
+                                        <li>Scrollable item 2</li>
+                                        <li>Scrollable item 3</li>
+                                        <li>Scrollable item 4</li>
+                                        <li>Scrollable item 5</li>
+                                        <li>Scrollable item 6</li>
+                                        <li>Scrollable item 7</li>
+                                        <li>Scrollable item 8</li>
+                                        <li>Scrollable item 9</li>
+                                        <li>Scrollable item 10</li>
+                                        <li>Scrollable item 11</li>
+                                        <li>Scrollable item 12</li>
+                                    </ul>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="col-12">
+                            <div class="alert alert-info mb-0">
+                                Keep scrolling inside this body to confirm the page behind the modal does not move.
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Close</button>
+                    <button type="button" class="btn btn-primary">Primary Action</button>
                 </div>
             </div>
         </div>

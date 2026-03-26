@@ -595,6 +595,8 @@ def get_student_analytics(grade="", section="", subject="", score_weight=0.7, at
             "first_name": student.first_name,
             "middle_initial": student.middle_initial,
             "last_name": student.last_name,
+            "college": student.college,
+            "department": student.department,
             "grade_level": student.grade_level,
             "section": student.section,
             "attendance": attendance_percentage,

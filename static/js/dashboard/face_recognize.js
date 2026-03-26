@@ -22,11 +22,25 @@ let trackingStats = {
     handCount: 0
 };
 
-// Modal management variables
-let modalTimer = null;
-let modalCountdown = 5;
-let currentModalTrackId = null;
-let modal = null;
+// Custom modal functions
+function showCustomModal() {
+    const modal = document.getElementById('customHandRaiseModal');
+    modal.style.display = 'flex';
+    document.body.classList.add('modal-open');
+}
+
+function closeCustomModal() {
+    const modal = document.getElementById('customHandRaiseModal');
+    modal.style.display = 'none';
+    document.body.classList.remove('modal-open');
+    
+    // Close modal on server if active
+    if (currentModalTrackId && sessionId) {
+        closeModalOnServer();
+    }
+    
+    resetModal();
+}
 
 // DOM Elements
 let video, overlay, toggleCameraBtn, retryCameraBtn, noCameraDiv;
@@ -101,14 +115,21 @@ function initializeDOM() {
 document.addEventListener('DOMContentLoaded', function() {
     initializeDOM();
     
-    modal = new bootstrap.Modal(document.getElementById('handRaiseModal'));
+    // Custom modal event listeners
+    const modalOverlay = document.getElementById('customHandRaiseModal');
     
-    // When modal is hidden, reset state
-    document.getElementById('handRaiseModal').addEventListener('hidden.bs.modal', function() {
-        if (currentModalTrackId && sessionId) {
-            closeModalOnServer();
+    // Close modal when clicking outside
+    modalOverlay.addEventListener('click', function(e) {
+        if (e.target === modalOverlay) {
+            closeCustomModal();
         }
-        resetModal();
+    });
+    
+    // Close modal on ESC key
+    document.addEventListener('keydown', function(e) {
+        if (e.key === 'Escape' && modalOverlay.style.display === 'flex') {
+            closeCustomModal();
+        }
     });
     
     // Add event listeners for checkboxes
@@ -1146,7 +1167,7 @@ function toggleHandDetection() {
     if (!enableHandDetection) {
         // Close any active modal
         if (currentModalTrackId) {
-            modal.hide();
+            closeCustomModal();
         }
         // Clear hand detections
         detectedHands = [];
@@ -1745,19 +1766,15 @@ function showHandRaiseModal(modalInfo, faceImageData = null) {
         handSideEl.className = 'hand-side-badge';
     }
     
-    // Try to capture face image from video
-    let faceImageToShow = captureFaceImageFromVideo(modalInfo);
-    
-    // If capture failed, use provided image data
-    if (!faceImageToShow && faceImageData) {
-        faceImageToShow = faceImageData;
-    }
-    
-    // Update face image in modal
-    updateFaceImageInModal(faceImageToShow, modalInfo);
+    // Prefer provided server-cropped image (already aligned). Fall back to live capture.
+    let faceImageToShow = faceImageData || captureFaceImageFromVideo(modalInfo);
+    const shouldFlip = faceImageData ? false : true; // don't flip server images
+
+    // Update face image in modal (flip only for live captures)
+    updateFaceImageInModal(faceImageToShow, modalInfo, shouldFlip);
     
     // Show modal
-    modal.show();
+    showCustomModal();
     
     // Play notification sound
     playNotificationSound();
@@ -1835,21 +1852,10 @@ function captureFaceImageFromVideo(modalInfo) {
 }
 
 // Helper function to update face image in modal
-function updateFaceImageInModal(faceImageData, modalInfo) {
+function updateFaceImageInModal(faceImageData, modalInfo, shouldFlip = true) {
     const faceImageDiv = document.getElementById('modalFaceImage');
-    
-    if (faceImageData) {
-        faceImageDiv.innerHTML = `
-            <div class="text-center">
-                <img src="${faceImageData}" class="img-fluid rounded shadow" 
-                     style="max-height: 200px; border: 3px solid #4facfe; object-fit: cover;" 
-                     alt="${modalInfo.person_name}'s Face"
-                     onerror="this.onerror=null; this.src='data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjAwIiBoZWlnaHQ9IjIwMCIgdmlld0JveD0iMCAwIDIwMCAyMDAiIGZpbGw9Im5vbmUiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PGNpcmNsZSBjeD0iMTAwIiBjeT0iMTAwIiByPSI4MCIgZmlsbD0iI0U5RUNFRiIvPjxwYXRoIGQ9Ik0xMDAgMTIwQzExNi41NjkgMTIwIDEzMCAxMDYuNTY5IDEzMCA5MEMxMzAgNzMuNDMxMSAxMTYuNTY5IDYwIDEwMCA2MEM4My40MzExIDYwIDcwIDczLjQzMTEgNzAgOTBDNzAgMTA2LjU2OSA4My40MzExIDEyMCAxMDAgMTIwWiIgZmlsbD0iI0IxQjJCMyIvPjxwYXRoIGQ9Ik02MCAxNjBDNzAgMTUwIDkwIDE1MCAxMDAgMTUwQzExMCAxNTAgMTMwIDE1MCAxNDAgMTYwIiBzdHJva2U9IiNCMUIyQjMiIHN0cm9rZS13aWR0aD0iMjAiLz48L3N2Zz4='">
-                <p class="text-muted mt-2">${modalInfo.person_name}'s Face</p>
-            </div>
-        `;
-    } else {
-        // Fallback to icon if no image
+
+    if (!faceImageData) {
         faceImageDiv.innerHTML = `
             <div class="text-center text-muted">
                 <div class="mb-3" style="font-size: 4rem; color: #4facfe;">👤</div>
@@ -1857,7 +1863,72 @@ function updateFaceImageInModal(faceImageData, modalInfo) {
                 <small class="text-muted">Live face preview unavailable</small>
             </div>
         `;
+        return;
     }
+
+    // If flipping is requested, draw flipped image on a canvas and use that
+    if (shouldFlip) {
+        const img = new Image();
+        img.onload = () => {
+            try {
+                const canvas = document.createElement('canvas');
+                canvas.width = img.width;
+                canvas.height = img.height;
+                const ctx = canvas.getContext('2d');
+
+                // Mirror horizontally
+                ctx.translate(canvas.width, 0);
+                ctx.scale(-1, 1);
+                ctx.drawImage(img, 0, 0);
+
+                const flippedData = canvas.toDataURL('image/jpeg', 0.9);
+
+                faceImageDiv.innerHTML = `
+                    <div class="text-center">
+                        <img src="${flippedData}" class="img-fluid rounded shadow" 
+                             style="max-height: 200px; border: 3px solid #4facfe; object-fit: cover;" 
+                             alt="${modalInfo.person_name}'s Face">
+                        <p class="text-muted mt-2">${modalInfo.person_name}'s Face</p>
+                    </div>
+                `;
+            } catch (err) {
+                console.error('Error flipping face image:', err);
+                faceImageDiv.innerHTML = `
+                    <div class="text-center">
+                        <img src="${faceImageData}" class="img-fluid rounded shadow" 
+                             style="max-height: 200px; border: 3px solid #4facfe; object-fit: cover;" 
+                             alt="${modalInfo.person_name}'s Face">
+                        <p class="text-muted mt-2">${modalInfo.person_name}'s Face</p>
+                    </div>
+                `;
+            }
+        };
+
+        img.onerror = () => {
+            console.warn('Failed to load face image for flipping, using fallback');
+            faceImageDiv.innerHTML = `
+                <div class="text-center">
+                    <img src="${faceImageData}" class="img-fluid rounded shadow" 
+                         style="max-height: 200px; border: 3px solid #4facfe; object-fit: cover;" 
+                         alt="${modalInfo.person_name}'s Face">
+                    <p class="text-muted mt-2">${modalInfo.person_name}'s Face</p>
+                </div>
+            `;
+        };
+
+        img.src = faceImageData;
+        return;
+    }
+
+    // No flip requested: show image as-is
+    faceImageDiv.innerHTML = `
+        <div class="text-center">
+            <img src="${faceImageData}" class="img-fluid rounded shadow" 
+                 style="max-height: 200px; border: 3px solid #4facfe; object-fit: cover;" 
+                 alt="${modalInfo.person_name}'s Face">
+            <p class="text-muted mt-2">${modalInfo.person_name}'s Face</p>
+        </div>
+    `;
 }
 
 // Test modal function
@@ -1946,7 +2017,7 @@ async function acknowledgeHandRaise() {
             closeModalOnServer();
         }
 
-        modal.hide();
+        closeCustomModal();
 
     } catch (err) {
         console.error("❌ Error sending points:", err);
@@ -2362,7 +2433,7 @@ function processVoiceCommand(command) {
     
     // Check for cancel/close commands
     if (command.includes('cancel') || command.includes('close') || command.includes('dismiss')) {
-        modal.hide();
+        closeCustomModal();
         showVoiceFeedback('Modal dismissed', 'info');
         return;
     }
@@ -2377,16 +2448,39 @@ function processVoiceCommand(command) {
             points = 0;
             showVoiceFeedback('Minimum points is 0', 'warning');
         }
-        
+
         pointsInput.value = points;
         pointsInput.focus();
-        
+
         // Show visual feedback
         showVoiceFeedback(`Set to ${points} points`, 'success');
         highlightPointsInput();
-        
+
         // Play feedback sound
         playVoiceCommandSound();
+
+        // Auto-submit / acknowledge after a short delay so user hears feedback
+        setTimeout(() => {
+            try {
+                // Prefer to trigger the modal's acknowledge button to preserve any click-side effects
+                const ackBtn = document.getElementById('modalAcknowledgeBtn')
+                    || document.querySelector('.btn-acknowledge')
+                    || document.querySelector('button[data-action="acknowledge"]');
+
+                if (ackBtn) {
+                    ackBtn.click();
+                } else {
+                    // Fallback to direct function call
+                    acknowledgeHandRaise();
+                }
+
+                showVoiceFeedback('Saving points...', 'success');
+            } catch (err) {
+                console.error('Auto-submit failed:', err);
+                showVoiceFeedback('Auto-submit failed', 'error');
+            }
+        }, 600);
+
     } else {
         // No valid points command found
         console.log('No valid points command detected');
@@ -2607,7 +2701,7 @@ function playVoiceCommandSound() {
 
 // Add voice command help to modal
 function addVoiceCommandHelp() {
-    const modalFooter = document.querySelector('#handRaiseModal .modal-footer');
+    const modalFooter = document.querySelector('#customHandRaiseModal .custom-modal-footer');
     if (!modalFooter) return;
     
     // Check if the button already exists to prevent duplicates
@@ -2804,14 +2898,14 @@ function testVoiceCommand() {
 
 // Setup modal voice recognition
 function setupModalVoiceRecognition() {
-    const modalElement = document.getElementById('handRaiseModal');
+    const modalElement = document.getElementById('customHandRaiseModal');
     
     if (!modalElement) {
-        console.error('handRaiseModal element not found - voice recognition disabled');
+        console.error('customHandRaiseModal element not found - voice recognition disabled');
         console.log('Retrying voice recognition setup in 1 second...');
         // Retry after a delay in case DOM isn't fully loaded
         setTimeout(() => {
-            const retryElement = document.getElementById('handRaiseModal');
+            const retryElement = document.getElementById('customHandRaiseModal');
             if (retryElement) {
                 console.log('Retry successful - setting up voice recognition');
                 setupModalVoiceRecognitionListeners(retryElement);
