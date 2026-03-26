@@ -405,10 +405,10 @@
           Score and Attendance Table
         </button>
         <div class="max-h-[34rem] overflow-y-auto pr-2">
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {% for student in raw_student %}
             <div 
-              class="student-card bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden flex items-center gap-3 p-3 transition-transform transform hover:scale-[1.01]"
+              class="student-card bg-white rounded-2xl border border-slate-200 overflow-hidden flex flex-col transition-all duration-200 hover:shadow-md hover:border-slate-300"
               data-attendance="{{ student.attendance or 0 }}"
               data-score="{{ student.average_score or 0 }}"
               data-grade="{{ student.grade_level }}"
@@ -426,64 +426,81 @@
               data-name="{{ student.first_name }}{% if student.middle_initial %} {{ student.middle_initial }}.{% endif %} {{ student.last_name }}"
               data-student-name="{{ student.first_name }} {{ student.last_name }}"
             >
-              <!-- Student Photo or Fallback Initials -->
-              <div class="shrink-0">
-                {% if student.image %}
-                  <img src="{{ url_for('static', filename='uploads/' ~ student.image) }}" 
-                      alt="Student Photo"
-                      class="w-14 h-14 rounded-full object-cover ring-2 ring-slate-200">
-                {% else %}
-                  <div class="w-14 h-14 rounded-full bg-gray-200 flex items-center justify-center text-gray-600 font-bold text-lg ring-2 ring-slate-200">
-                    {{ student.first_name[0] }}
+              <!-- HEADER: Student Identity -->
+              <div class="flex items-center justify-between gap-3 p-4 pb-3">
+                <div class="flex items-center gap-3 min-w-0">
+                  <!-- Profile Photo -->
+                  <div class="flex-shrink-0">
+                    {% if student.image %}
+                      <img src="{{ url_for('static', filename='uploads/' ~ student.image) }}" 
+                          alt="Student Photo"
+                          class="w-12 h-12 rounded-2xl object-cover ring-2 ring-slate-100">
+                    {% else %}
+                      <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-slate-300 to-slate-400 flex items-center justify-center text-white font-bold text-sm ring-2 ring-slate-100">
+                        {{ student.first_name[0] }}
+                      </div>
+                    {% endif %}
                   </div>
-                {% endif %}
-              </div>
-
-              <div class="min-w-0 flex-1 text-left">
-                <h4 class="text-sm font-semibold text-slate-800 leading-tight truncate">
-                  {{ student.first_name }}
-                  {% if student.middle_initial %} {{ student.middle_initial }}.{% endif %}
-                  {{ student.last_name }}
-                </h4>
-
-                <p class="text-xs text-slate-500 mt-0.5">ID: {{ student.student_id or "N/A" }}</p>
-                <p class="text-xs text-slate-500 truncate">{{ student.college or "College of Engineering" }}</p>
-                <p class="text-xs text-slate-500 truncate">{{ student.department or "Computer Engineering" }}</p>
-                <p class="text-xs text-slate-500">L{{ student.grade_level }} - {{ student.section or "N/A" }}</p>
-
-                <div class="flex flex-wrap gap-1.5 mt-2">
-                  <span class="px-2 py-0.5 rounded-full bg-green-100 text-green-800 text-[10px] font-medium">
-                    Att: {{ student.attendance or "N/A" }}%
-                  </span>
-                  <span class="px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 text-[10px] font-medium">
-                    Avg: {{ student.average_score or "N/A" }}%
-                  </span>
+                  
+                  <!-- Name & ID -->
+                  <div class="min-w-0 flex-1">
+                    <h4 class="text-sm font-bold text-slate-900 leading-tight truncate">
+                      {{ student.first_name }}
+                      {% if student.middle_initial %} {{ student.middle_initial }}.{% endif %}
+                      {{ student.last_name }}
+                    </h4>
+                    <p class="text-xs text-slate-500 mt-0.5">ID: {{ student.student_id or "N/A" }}</p>
+                  </div>
                 </div>
 
-                {% if student.flags %}
-                <div class="flex flex-wrap gap-1.5 mt-2">
-                  {% for flag in student.flags %}
-                  <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium
-                               {% if flag.color == 'red' %}bg-red-100 text-red-800
-                               {% elif flag.color == 'yellow' %}bg-yellow-100 text-yellow-800
-                               {% elif flag.color == 'green' %}bg-green-100 text-green-800
-                               {% else %}bg-gray-100 text-gray-800{% endif %}"
-                        title="{{ flag.message }}">
-                    <span class="mr-1">{{ flag.icon }}</span>
-                    {{ flag.type|title }}
-                  </span>
-                  {% endfor %}
-                </div>
-                {% endif %}
-              </div>
-
-              <div class="self-center">
-                <button class="view-btn flex items-center justify-center w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 shadow-sm" title="View">
+                <!-- View Button -->
+                <button
+                  class="view-btn flex items-center justify-center w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 transition-colors flex-shrink-0{% if student.average_score is none or student.average_score == 'N/A' or student.attendance is none or student.attendance == 'N/A' %} opacity-50 cursor-not-allowed{% endif %}"
+                  title="View Details"
+                  {% if student.average_score is none or student.average_score == 'N/A' or student.attendance is none or student.attendance == 'N/A' %} disabled aria-disabled="true" {% endif %}
+                >
                   <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.477 0 8.268 2.943 9.542 7-1.274 4.057-5.065 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
                   </svg>
                 </button>
+              </div>
+
+              <!-- BODY: Academic Background -->
+              <div class="px-4 pb-3 space-y-1.5 border-t border-slate-100">
+                <p class="text-xs text-slate-600">
+                  <span class="font-semibold text-slate-700">DEPT:</span>
+                  <span class="truncate inline-block max-w-[160px]">{{ student.department or "Computer Engineering" }}</span>
+                </p>
+                <p class="text-xs text-slate-600">
+                  <span class="font-semibold text-slate-700">COLLEGE:</span>
+                  <span class="truncate inline-block max-w-[160px]">{{ student.college or "College of Engineering" }}</span>
+                </p>
+                <p class="text-xs text-slate-600">
+                  <span class="font-semibold text-slate-700">LEVEL:</span>
+                  {{ student.grade_level }} 
+                  <span class="text-slate-500">{{ student.section or "N/A" }}</span>
+                </p>
+              </div>
+
+              <!-- FOOTER: Performance Metrics & Flags -->
+              <div class="bg-slate-50/50 px-4 py-3 space-y-3 mt-auto">
+                <!-- Metric Mini-Cards -->
+                <div class="grid grid-cols-2 gap-2">
+                  <!-- Attendance Mini-Card -->
+                  <div class="bg-gradient-to-br from-green-50 to-emerald-50 rounded-lg p-2.5 border border-green-100/50 text-center">
+                    <p class="text-base font-bold text-green-700">{{ student.attendance or "0" }}<span class="text-xs">%</span></p>
+                    <p class="text-[10px] text-green-600 font-medium mt-0.5">Attendance</p>
+                  </div>
+                  
+                  <!-- Average Score Mini-Card -->
+                  <div class="bg-gradient-to-br from-blue-50 to-indigo-50 rounded-lg p-2.5 border border-blue-100/50 text-center">
+                    <p class="text-base font-bold text-blue-700">{{ student.average_score or "0" }}<span class="text-xs">%</span></p>
+                    <p class="text-[10px] text-blue-600 font-medium mt-0.5">Avg Score</p>
+                  </div>
+                </div>
+
+                
               </div>
             </div>
           {% else %}
@@ -1251,6 +1268,38 @@
   </div>
 
 
+  <script>
+    document.addEventListener('DOMContentLoaded', function () {
+      function isMissing(val) {
+        if (val === undefined || val === null) return true;
+        var s = String(val).trim();
+        return s === '' || s.toUpperCase() === 'N/A' || s.toUpperCase() === 'NONE' || s.toUpperCase() === 'NULL';
+      }
+
+      document.querySelectorAll('.student-card').forEach(function (card) {
+        var btn = card.querySelector('.view-btn');
+        if (!btn) return;
+        var attendance = card.dataset.attendance;
+        var score = card.dataset.score;
+        if (isMissing(attendance) || isMissing(score)) {
+          btn.classList.add('opacity-50', 'cursor-not-allowed');
+          btn.setAttribute('disabled', '');
+          btn.setAttribute('aria-disabled', 'true');
+          btn.title = (btn.title || 'View Details') + ' (disabled: missing score/attendance)';
+        }
+      });
+
+      // Prevent any click handlers from running on disabled view buttons
+      document.addEventListener('click', function (e) {
+        var btn = e.target.closest('.view-btn');
+        if (!btn) return;
+        if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        }
+      }, true);
+    });
+  </script>
   <!-- Chart.js library -->
   <script src="https://cdn.jsdelivr.net/npm/chart.js" defer></script>
   <!-- JS -->
