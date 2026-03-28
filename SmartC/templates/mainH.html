@@ -17,6 +17,15 @@
   
   <!-- Virtual Keyboard CSS -->
   <link rel="stylesheet" href="{{ url_for('static', filename='Css/virtual-keyboard.css') }}">
+  <style>
+    .left-panel {
+      background: linear-gradient(90deg, #73bde6 0%, #b2e3ff 100%);
+      color: #1f2937; /* dark gray for better readability */
+    }
+    .left-panel .illustration {
+      background-blend-mode: overlay;
+    }
+  </style>
 </head>
 <body>
   <!-- Left Panel -->
@@ -28,13 +37,13 @@
        <div class="illustration" style="background-image: url('/static/uploads/Edu-removebg-preview.png')"></div>
       {% endif %}
       <h1>Empowering Tomorrow's Classrooms.</h1>
-      <p>Securely access your classroom monitoring tools.</p>
+      <p>Protect learning. Empower teachers.</p>
     </div>
     <div class="copyright">© 2026 {{ system_settings.school_name or "Edutrack" }}. All rights reserved.</div>
     
     <!-- School Contact Info -->
     {% if system_settings.school_address or system_settings.school_contact or system_settings.school_email %}
-    <div style="margin-top: 15px; padding: 15px 30px; border-top: 1px solid rgba(255,255,255,0.1); font-size: 0.85rem; color: rgba(255,255,255,0.8);">
+    <div style="margin-top: 15px; padding: 15px 30px; border-top: 1px solid rgba(0,0,0,0.06); font-size: 0.85rem; color: rgba(31,41,55,0.9);">
       {% if system_settings.school_address %}
       <div style="margin-bottom: 8px; display: flex; align-items: center; gap: 8px;">
         <span class="material-symbols-outlined" style="font-size: 16px;">location_on</span>

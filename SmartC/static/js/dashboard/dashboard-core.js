@@ -77,24 +77,8 @@ function fillTeacherAssignedClasses() {
 }
 
 function displayGradeAndSection() {
-    const students = document.querySelectorAll(".student-card");
-    students.forEach(student => {
-        const grade = student.dataset.grade;
-        const section = student.dataset.section;
-
-        if (student.querySelector(".grade-section-label")) return;
-
-        const label = document.createElement("p");
-        label.className = "grade-section-label text-sm text-gray-600";
-        label.textContent = `Grade ${grade} - ${section}`;
-
-        const nameEl = student.querySelector("p.font-medium");
-        if (nameEl) {
-            nameEl.insertAdjacentElement("afterend", label);
-        } else {
-            student.prepend(label);
-        }
-    });
+    // Grade/section label generation disabled per user request.
+    return;
 }
 
 async function setupStudentFilter() {

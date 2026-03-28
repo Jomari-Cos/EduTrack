@@ -107,7 +107,7 @@ document.addEventListener('DOMContentLoaded', function() {
       if (document.referrer) {
         window.history.back();
       } else {
-        window.location.href = '/';
+        window.location.href = '/dashboard';
       }
     });
   }

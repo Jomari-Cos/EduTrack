@@ -25,7 +25,7 @@
 body {
   font-family: 'Inter', system-ui, -apple-system, sans-serif;
   background: #f9fafb;
-  color: var(--neutral-800);
+  color: var(--neutral-900);
   min-height: 100vh;
   line-height: 1.6;
 }
@@ -34,7 +34,7 @@ body {
    Enhanced Header Styles
    ============================================ */
 header.w-full {
-  background: linear-gradient(135deg, #2563eb 0%, #4f46e5 50%, #6366f1 100%);
+  background: linear-gradient(90deg, #73bde6 0%, #b2e3ff 100%);
   box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
   backdrop-filter: blur(10px);
   position: sticky;

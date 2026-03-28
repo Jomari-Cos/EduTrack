@@ -76,76 +76,167 @@
 .animate-slide-in {
     animation: slideIn 0.3s ease-out;
 }
+
+/* Modal table typography and color improvements */
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;700&display=swap');
+
+#scoreAttendanceModal table {
+  font-family: 'Inter', ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial;
+  font-size: 0.98rem;
+}
+
+#scoreAttendanceModal thead th {
+  background: linear-gradient(90deg, #73bde6 0%, #b2e3ff 100%);
+  color: #04263b;
+  font-weight: 700;
+  padding: 0.9rem 1rem;
+  border-bottom: 1px solid rgba(4,38,59,0.08);
+}
+
+#scoreAttendanceModal tbody td {
+  padding: 0.75rem 1rem;
+  vertical-align: middle;
+  color: #374151;
+  background: rgba(250,250,255,0.7); /* subtle cell background */
+}
+
+#scoreAttendanceModal tbody tr:nth-child(even) {
+  background: #fbfcff;
+}
+
+#scoreAttendanceModal tbody tr:hover {
+  background: #f3f4f6;
+}
+
+.score-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.18rem 0.6rem;
+  border-radius: 9999px;
+  background: #eef2ff;
+  color: #4f46e5;
+  font-weight: 600;
+  font-size: 0.9rem;
+}
+
+.score-badge.total {
+  background: #ecfdf5;
+  color: #047857;
+}
+
+/* Column-specific cell tints */
+.col-present {
+  background: linear-gradient(90deg, #ecfdf5 0%, #f0f9f4 100%);
+  color: #065f46;
+}
+.col-late {
+  background: linear-gradient(90deg, #fffbeb 0%, #fff7ed 100%);
+  color: #92400e;
+}
+.col-excused {
+  background: linear-gradient(90deg, #eff6ff 0%, #f8fbff 100%);
+  color: #1e40af;
+}
+.col-absent {
+  background: linear-gradient(90deg, #fff1f2 0%, #fff6f7 100%);
+  color: #9b1c1c;
+}
+
+/* Make header sticky contrast slightly translucent */
+#scoreAttendanceModal thead th::after {
+  content: '';
+  display: block;
+  height: 1px;
+  background: rgba(4,38,59,0.06);
+  margin-top: 0.2rem;
+}
+
+/* Row level coloring based on score */
+.row-high {
+  background: linear-gradient(90deg, rgba(16,185,129,0.06) 0%, rgba(16,185,129,0.03) 100%);
+}
+.row-medium {
+  background: linear-gradient(90deg, rgba(245,158,11,0.06) 0%, rgba(245,158,11,0.03) 100%);
+}
+.row-low {
+  background: linear-gradient(90deg, rgba(239,68,68,0.06) 0%, rgba(239,68,68,0.03) 100%);
+}
+
+/* Stronger text contrast for those rows */
+.row-high td { color: #065f46; }
+.row-medium td { color: #92400e; }
+.row-low td { color: #7f1d1d; }
+
+/* Cell highlights for score and total */
+.cell-score {
+  background: linear-gradient(90deg, rgba(99,102,241,0.06) 0%, rgba(99,102,241,0.03) 100%);
+  border-radius: 6px;
+}
+.cell-total {
+  background: linear-gradient(90deg, rgba(16,185,129,0.06) 0%, rgba(16,185,129,0.03) 100%);
+  border-radius: 6px;
+}
 </style>
  
 </head>
 
-<body class="flex min-h-screen bg-gray-100">
+<body class="flex min-h-screen bg-gray-100 text-gray-800">
   <!-- Main Content -->
   <main class="flex-1 flex flex-col min-w-0 overflow-y-auto">
-    <!-- Header -->
-    <header class="w-full bg-gradient-to-r from-blue-600 to-indigo-600 shadow-lg sticky top-0 z-40">
-      <div class="max-w-screen-2xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div class="flex items-center justify-between h-16 gap-4">
-          <!-- Left Section -->
-          <div class="flex items-center flex-shrink-0 min-w-0">
-            <div class="flex flex-col">
-              <h1 class="text-xl font-bold text-white flex items-center gap-2">
-                <span class="material-symbols-outlined text-2xl">school</span>
-                SmartClassroom
-              </h1>
-              <nav class="text-xs text-blue-100 mt-0.5 hidden sm:block">
-                <ol class="flex items-center space-x-2">
-                  <li><button data-panel="dashboard" class="hover:text-white transition-colors duration-200 font-medium">Dashboard</button></li>
-                  <li class="text-blue-300">/</li>
-                  <li><button id="liveBtn" data-panel="live" class="hover:text-white transition-colors duration-200 font-medium">Live Monitoring</button></li>
-                  <li class="text-blue-300">/</li>
-                  <li><button data-panel="reports" class="hover:text-white transition-colors duration-200 font-medium">Reports</button></li>
-                </ol>
-              </nav>
-            </div>
-          </div>
-
-          <!-- Right Section -->
-          <div class="flex items-center gap-2 sm:gap-3 flex-shrink-0">
-            <!-- Settings Button -->
-            <button id="settings-btn" class="flex items-center gap-1.5 px-3 py-2 rounded-lg 
-                   bg-white/10 backdrop-blur-md border border-white/20 text-white font-medium text-sm
-                   hover:bg-white/20 hover:border-white/30 transition-all duration-200 shadow-sm hover:shadow-md">
-              <span class="material-symbols-outlined text-lg">settings</span>
-              <span class="hidden md:inline">Settings</span>
-            </button>
-
-            <!-- Logout Button -->
-            <button id="logout-btn" class="flex items-center gap-1.5 px-3 py-2 rounded-lg 
-                   bg-red-500/90 backdrop-blur-md border border-red-400/30 text-white font-medium text-sm
-                   hover:bg-red-600 hover:border-red-400/50 transition-all duration-200 shadow-sm hover:shadow-md">
-              <span class="material-symbols-outlined text-lg">logout</span>
-              <span class="hidden md:inline">Logout</span>
-            </button>
-
-          </div>
+<header class="w-full bg-gradient-to-r from-[#0A2E5C] to-[#2D82B7] shadow-lg sticky top-0 z-40 border-b border-[#85C1E9]/30">
+  <div class="max-w-screen-2xl mx-auto px-4 sm:px-6 lg:px-8">
+    <div class="flex items-center justify-between h-16 gap-4">
+      
+      <div class="flex items-center flex-shrink-0 min-w-0">
+        <div class="flex flex-col">
+          <h1 class="text-xl font-bold text-gray-800 flex items-center gap-2">
+            <span class="material-symbols-outlined text-2xl text-[#D6EAF8]">school</span>
+            SmartClassroom
+          </h1>
+          <nav class="text-xs text-gray-600 mt-0.5 hidden sm:block">
+            <ol class="flex items-center space-x-2">
+              <li><button data-panel="dashboard" class="hover:text-white transition-colors duration-200 font-medium">Dashboard</button></li>
+              <li class="text-[#85C1E9]">/</li>
+              <li><button id="liveBtn" data-panel="live" class="hover:text-white transition-colors duration-200 font-medium">Live Monitoring</button></li>
+              <li class="text-[#85C1E9]">/</li>
+              <li><button data-panel="reports" class="hover:text-white transition-colors duration-200 font-medium">Reports</button></li>
+            </ol>
+          </nav>
         </div>
-
-        <!-- Mobile Navigation -->
-        <nav class="sm:hidden pb-3 border-t border-white/10 pt-2">
-          <ol class="flex items-center justify-center space-x-3 text-xs text-blue-100">
-            <li><button data-panel="dashboard" class="hover:text-white transition-colors px-2 py-1 rounded font-medium">Dashboard</button></li>
-            <li class="text-blue-300">•</li>
-            <li><button id="liveBtn-mobile" data-panel="live" class="hover:text-white transition-colors px-2 py-1 rounded font-medium">Live</button></li>
-            <li class="text-blue-300">•</li>
-            <li><button data-panel="reports" class="hover:text-white transition-colors px-2 py-1 rounded font-medium">Reports</button></li>
-          </ol>
-        </nav>
       </div>
-    </header>
+
+      <div class="flex items-center gap-2 sm:gap-3 flex-shrink-0">
+         <button id="settings-btn" class="flex items-center gap-1.5 px-3 py-2 rounded-lg 
+           bg-white/10 backdrop-blur-md border border-[#85C1E9]/40 text-gray-800 font-medium text-sm
+           hover:bg-white/20 hover:border-[#D6EAF8]/60 transition-all duration-200 shadow-sm">
+          <span class="material-symbols-outlined text-lg">settings</span>
+          <span class="hidden md:inline">Settings</span>
+        </button>
+
+         <button id="logout-btn" class="flex items-center gap-1.5 px-3 py-2 rounded-lg 
+           bg-white/10 backdrop-blur-md border border-[#85C1E9]/30 text-gray-800 font-medium text-sm
+           hover:bg-white/20 hover:border-[#D6EAF8]/50 transition-all duration-200 shadow-sm">
+          <span class="material-symbols-outlined text-lg">logout</span>
+          <span class="hidden md:inline"></span>
+        </button>
+      </div>
+    </div>
+
+    <nav class="sm:hidden pb-3 border-t border-[#D6EAF8]/20 pt-2">
+      <ol class="flex items-center justify-center space-x-3 text-xs text-gray-600">
+        <li><button data-panel="dashboard" class="hover:text-white transition-colors px-2 py-1 rounded font-medium">Dashboard</button></li>
+        <li class="text-[#85C1E9]">/</li>
+        <li><button id="liveBtn-mobile" data-panel="live" class="hover:text-white transition-colors px-2 py-1 rounded font-medium">Live</button></li>
+        <li class="text-[#85C1E9]">/</li>
+        <li><button data-panel="reports" class="hover:text-white transition-colors px-2 py-1 rounded font-medium">Reports</button></li>
+      </ol>
+    </nav>
+  </div>
+</header>
 
     <!-- Dashboard Panel -->
     <section id="dashboard" class="panel p-6">
-      <header class="mb-8">
-        <h2 class="text-2xl font-bold">📊 Dashboard</h2>
-        <p class="mt-2 text-gray-600">Overview of classroom activity.</p>
-      </header>
 
       <!-- Teacher Profile + Classes -->
       <section class="mb-8">
@@ -302,6 +393,7 @@
           <div id="pendingEnrollmentError" class="hidden text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg p-3"></div>
 
           <div class="overflow-x-auto">
+            <div class="max-h-[50vh] overflow-y-auto">
             <table class="min-w-full text-sm border border-gray-200 rounded-lg overflow-hidden">
               <thead class="bg-gray-50">
                 <tr>
@@ -320,6 +412,7 @@
                 </tr>
               </tbody>
             </table>
+            </div>
           </div>
         </div>
       </section>
@@ -354,9 +447,7 @@
 </section>
     <!-- Reports Panel -->
     <section id="reports" class="panel hidden p-6">
-      <header class="mb-6">
-        <h2 class="text-2xl font-bold">📑 Recitation Reports</h2>
-      </header>
+
 
       <!-- Search Student -->
       <div class="flex flex-col sm:flex-row gap-4 mt-4">
@@ -454,10 +545,22 @@
                 </div>
 
                 <!-- View Button -->
+                {% set disable_view = (
+                  student.average_score is none or
+                  student.attendance is none or
+                  student.average_score == 'N/A' or
+                  student.attendance == 'N/A' or
+                  student.average_score == 0 or
+                  student.attendance == 0 or
+                  student.average_score == '0' or
+                  student.attendance == '0' or
+                  student.attendance == '0%'
+                ) %}
+
                 <button
-                  class="view-btn flex items-center justify-center w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 transition-colors flex-shrink-0{% if student.average_score is none or student.average_score == 'N/A' or student.attendance is none or student.attendance == 'N/A' %} opacity-50 cursor-not-allowed{% endif %}"
+                  class="view-btn flex items-center justify-center w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 transition-colors flex-shrink-0{% if disable_view %} opacity-50 cursor-not-allowed{% endif %}"
                   title="View Details"
-                  {% if student.average_score is none or student.average_score == 'N/A' or student.attendance is none or student.attendance == 'N/A' %} disabled aria-disabled="true" {% endif %}
+                  {% if disable_view %} disabled aria-disabled="true" {% endif %}
                 >
                   <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
@@ -734,33 +837,37 @@
             <h3 id="scoreAttendanceModalTitle" class="text-2xl font-bold text-gray-900">Score and Attendance Summary</h3>
             <p class="text-gray-600">Student score, current-subject total score, and attendance counts (Present, Late, Excused, Absent).</p>
           </div>
-          <button
-            id="exportScoreAttendanceCsvBtn"
-            type="button"
-            class="px-4 py-2 rounded-lg bg-emerald-600 text-white text-sm font-medium hover:bg-emerald-700 transition-colors"
-          >
-            Export to Excel (CSV)
-          </button>
+
         </div>
       </div>
 
       <div class="border border-gray-200 rounded-lg overflow-hidden">
+        <div class="p-4 border-b border-gray-100 flex items-center justify-between gap-3">
+          <div class="relative max-w-xs w-full">
+            <input id="scoreAttendanceSearch" type="search" placeholder="Search name or ID..." class="w-full pl-3 pr-3 py-2 rounded-md border border-gray-200 focus:ring-2 focus:ring-blue-500" />
+          </div>
+          <div class="flex items-center gap-2">
+            <button id="exportScoreAttendanceCsvBtn" type="button" class="px-4 py-2 rounded-lg bg-emerald-600 text-white text-sm font-medium hover:bg-emerald-700 transition-colors">
+              Export to Excel (CSV)
+            </button>
+          </div>
+        </div>
         <div class="overflow-x-auto max-h-[65vh]">
-          <table class="min-w-full divide-y divide-gray-200">
-            <thead class="bg-gray-50 sticky top-0">
+          <table class="min-w-full text-sm text-left">
+            <thead class="sticky top-0 bg-white/90 backdrop-blur-sm">
               <tr>
-                <th class="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">#</th>
-                <th class="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">Student ID</th>
-                <th class="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">Name</th>
-                <th class="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">Avg Score</th>
-                <th class="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">Current Subject Total</th>
-                <th class="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">Present</th>
-                <th class="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">Late</th>
-                <th class="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">Excused</th>
-                <th class="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">Absent</th>
+                <th class="px-4 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">#</th>
+                <th class="px-4 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Student ID</th>
+                <th class="px-4 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Name</th>
+                <th class="px-4 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Avg Score</th>
+                <th class="px-4 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Current Subject Total</th>
+                <th class="px-4 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Present</th>
+                <th class="px-4 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Late</th>
+                <th class="px-4 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Excused</th>
+                <th class="px-4 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Absent</th>
               </tr>
             </thead>
-            <tbody id="scoreAttendanceModalBody" class="bg-white divide-y divide-gray-200">
+            <tbody id="scoreAttendanceModalBody" class="bg-white">
               <tr>
                 <td colspan="9" class="px-4 py-8 text-center text-gray-500 text-sm">Click "Score and Attendance Table" to load records.</td>
               </tr>

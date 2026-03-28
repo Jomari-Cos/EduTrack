@@ -1118,25 +1118,8 @@ function fillTeacherAssignedClasses() {
 // 2️⃣ Display Grade & Section Labels
 // -------------------------
 function displayGradeAndSection() {
-  const students = document.querySelectorAll(".student-card");
-
-  students.forEach(student => {
-    const grade = student.dataset.grade;
-    const section = student.dataset.section;
-
-    if (student.querySelector(".grade-section-label")) return;
-
-    const label = document.createElement("p");
-    label.className = "grade-section-label text-sm text-gray-600";
-    label.textContent = `Grade ${grade} - ${section}`;
-
-    const nameEl = student.querySelector("p.font-medium");
-    if (nameEl) {
-      nameEl.insertAdjacentElement("afterend", label);
-    } else {
-      student.prepend(label);
-    }
-  });
+  // Intentionally left blank - grade/section labels are hidden per user request.
+  return;
 }
 
 // -------------------------
@@ -1421,9 +1404,39 @@ async function loadTopStudents(grade = "", section = "", subject = "") {
 const modal = document.getElementById('studentModal');
 const closeBtn = document.getElementById('closeModal');
 
+// Helper: consider empty/N/A/NULL as missing
+function isMissing(val) {
+  if (val === undefined || val === null) return true;
+  var s = String(val).trim();
+  return s === '' || s.toUpperCase() === 'N/A' || s.toUpperCase() === 'NONE' || s.toUpperCase() === 'NULL';
+}
+
+// Disable view buttons when attendance or average score is 0 or missing
+function disableViewButtonsForZeroOrMissing() {
+  document.querySelectorAll('.student-card').forEach(card => {
+    const btn = card.querySelector('.view-btn');
+    if (!btn) return;
+    const attendance = card.dataset.attendance;
+    const score = card.dataset.score;
+    const attNum = parseFloat(String(attendance).replace('%','')) || 0;
+    const scoreNum = parseFloat(String(score).replace('%','')) || 0;
+    if (isMissing(attendance) || isMissing(score) || attNum === 0 || scoreNum === 0) {
+      btn.classList.add('opacity-50', 'cursor-not-allowed');
+      btn.setAttribute('disabled', '');
+      btn.setAttribute('aria-disabled', 'true');
+      btn.title = (btn.title || 'View Details') + ' (disabled: missing/zero score or attendance)';
+    }
+  });
+}
+
+// Run enforcement immediately (page scripts may run before other init functions)
+disableViewButtonsForZeroOrMissing();
+
 // Attach click event to all "View" buttons
 document.querySelectorAll('.view-btn').forEach(button => {
   button.addEventListener('click', (e) => {
+    const btn = e.currentTarget || e.target.closest('.view-btn');
+    if (btn && (btn.disabled || btn.getAttribute('aria-disabled') === 'true')) return;
     const studentCard = e.target.closest('.student-card');
 
     // -----------------------
@@ -1479,6 +1492,7 @@ function initViewButtons() {
     btn.dataset.listenerAdded = "true";
 
     btn.addEventListener('click', (e) => {
+      if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') return;
       const card = e.target.closest('.student-card');
       if (!card) return;
 
