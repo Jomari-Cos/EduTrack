@@ -394,6 +394,98 @@ def add_teacher():
 # ============================================================================
 
 @app.route("/")
+@app.route("/send-score-attendance-csv", methods=["POST"])
+def send_score_attendance_csv():
+    """Receive CSV content and send as attachment to the current teacher's email."""
+    try:
+        if session.get("role") != "teacher":
+            return jsonify({"success": False, "message": "Only teachers can use this feature."}), 403
+
+        teacher = Teacher.query.filter_by(teacher_id=session.get("teacher_id")).first()
+        if not teacher or not teacher.email:
+            return jsonify({"success": False, "message": "Teacher email not found."}), 400
+
+        data = request.get_json()
+        csv_content = data.get("csv_content")
+        filename = data.get("filename", "score_attendance.csv")
+
+        if not csv_content:
+            return jsonify({"success": False, "message": "CSV content is required."}), 400
+
+        # Prepare email
+        sender_email = "edutrackclassroom@gmail.com"
+        sender_password = "tgah nczm lnvj zezx"
+        receiver_email = teacher.email
+        teacher_name = teacher.name or "Teacher"
+
+
+        message = MIMEMultipart()
+        message["Subject"] = f"EduTrack Score & Attendance Export ({datetime.now().strftime('%b %d, %Y')})"
+        message["From"] = f"EduTrack System <{sender_email}>"
+        message["To"] = receiver_email
+
+        html_body = f"""
+        <html>
+        <head>
+            <style>
+                body {{ font-family: 'Segoe UI', Arial, sans-serif; background: #f4f6fb; margin: 0; padding: 0; }}
+                .container {{ max-width: 600px; margin: 40px auto; background: #fff; border-radius: 10px; box-shadow: 0 2px 8px #e0e7ef; overflow: hidden; }}
+                .header {{ background: linear-gradient(90deg, #2563eb 0%, #38bdf8 100%); color: #fff; padding: 32px 24px 18px 24px; text-align: center; }}
+                .header h1 {{ margin: 0; font-size: 2rem; letter-spacing: 1px; }}
+                .header p {{ margin: 8px 0 0 0; font-size: 1.1rem; }}
+                .content {{ padding: 28px 24px 18px 24px; }}
+                .summary {{ background: #f1f5f9; border-left: 4px solid #2563eb; padding: 18px; border-radius: 6px; margin-bottom: 18px; }}
+                .summary strong {{ color: #2563eb; }}
+                .footer {{ background: #f9fafb; color: #64748b; text-align: center; font-size: 0.95rem; padding: 18px 0; border-top: 1px solid #e5e7eb; }}
+            </style>
+        </head>
+        <body>
+            <div class="container">
+                <div class="header">
+                    <h1>EduTrack Export</h1>
+                    <p>Score & Attendance Data</p>
+                </div>
+                <div class="content">
+                    <div class="summary">
+                        <p><strong>Hello {teacher_name},</strong></p>
+                        <p>Your requested <strong>Score & Attendance</strong> data export is attached as a CSV file.<br>
+                        <span style='color:#64748b;'>Date:</span> <strong>{datetime.now().strftime('%B %d, %Y')}</strong></p>
+                    </div>
+                    <p style="margin-bottom: 0.5em;">If you have any questions or need further assistance, please contact the system administrator.</p>
+                    <p style="margin-top: 0.5em; color: #64748b; font-size: 0.98rem;">This is an automated message from EduTrack Smart Classroom System.</p>
+                </div>
+                <div class="footer">
+                    &copy; {datetime.now().year} EduTrack. All rights reserved.
+                </div>
+            </div>
+        </body>
+        </html>
+        """
+        message.attach(MIMEText(html_body, "html"))
+
+        # Attach CSV
+        from email.mime.base import MIMEBase
+        from email import encoders
+        import io
+        csv_bytes = csv_content.encode("utf-8")
+        part = MIMEBase('application', 'octet-stream')
+        part.set_payload(csv_bytes)
+        encoders.encode_base64(part)
+        part.add_header('Content-Disposition', f'attachment; filename="{filename}"')
+        message.attach(part)
+
+        # Send email
+        try:
+            with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
+                server.login(sender_email, sender_password)
+                server.sendmail(sender_email, receiver_email, message.as_string())
+            return jsonify({"success": True, "message": f"CSV sent to {receiver_email}"})
+        except smtplib.SMTPAuthenticationError:
+            return jsonify({"success": False, "message": "Email authentication failed. Please check credentials."}), 500
+        except Exception as e:
+            return jsonify({"success": False, "message": f"Failed to send email: {str(e)}"}), 500
+    except Exception as e:
+        return jsonify({"success": False, "message": f"Error: {str(e)}"}), 500
 def index():
     # Get or create system settings
     system_settings = SystemSettings.query.first()
@@ -1315,8 +1407,8 @@ Thank you for your patience."""
         """
         
         # Email configuration
-        sender_email = os.getenv("GMAIL_EMAIL", "edutrackclassroom@gmail.com")
-        sender_password = os.getenv("GMAIL_APP_PASSWORD")
+        sender_email = "edutrackclassroom@gmail.com"
+        sender_password = "tgah nczm lnvj zezx"
         receiver_email = student.email
         
         if not sender_password:

@@ -18,11 +18,11 @@ import os
 # 3. Go to App Passwords and generate a new password for "Mail"
 # 4. Use that 16-character password (not your regular Gmail password)
 
-EMAIL_HOST = os.getenv('EMAIL_HOST', 'smtp.gmail.com')  # Gmail SMTP server
-EMAIL_PORT = int(os.getenv('EMAIL_PORT', 587))  # TLS port
-EMAIL_USERNAME = os.getenv('EMAIL_USERNAME', 'edutrackclassroom@gmail.com')  # Your email
-EMAIL_PASSWORD = os.getenv('EMAIL_PASSWORD', 'ybavkxlnnkrzgeta')  # App password (remove spaces!)
-EMAIL_FROM_NAME = os.getenv('EMAIL_FROM_NAME', 'EduTrack System')
+EMAIL_HOST = 'smtp.gmail.com'  # Gmail SMTP server
+EMAIL_PORT = 587  # TLS port
+EMAIL_USERNAME = 'edutrackclassroom@gmail.com'  # Your email
+EMAIL_PASSWORD = 'tgah nczm lnvj zezx'  # App password (not regular password)
+EMAIL_FROM_NAME = 'EduTrack System'
 
 # Check if email is configured
 EMAIL_CONFIGURED = bool(EMAIL_USERNAME and EMAIL_PASSWORD and 

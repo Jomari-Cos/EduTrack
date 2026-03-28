@@ -32,6 +32,7 @@ function setupScoreAttendanceModal() {
     const exportCsvBtn = document.getElementById("exportScoreAttendanceCsvBtn");
     const tableBody = document.getElementById("scoreAttendanceModalBody");
     const modalTitle = document.getElementById("scoreAttendanceModalTitle");
+    const searchInput = document.getElementById("scoreAttendanceSearch");
 
     if (!openBtn || !modal || !closeBtn || !tableBody) {
         return;
@@ -173,18 +174,48 @@ function setupScoreAttendanceModal() {
             } = student;
 
             totalScoreForSubject += subjectTotalScore;
+            // robustly parse score (handles strings like '13.50%')
+            const rawScore = (score === null || score === undefined) ? '' : String(score).trim();
+            let numericScore = Number(rawScore);
+            if (isNaN(numericScore)) {
+                // strip percent sign and commas
+                const cleaned = rawScore.replace(/%/g, '').replace(/,/g, '').trim();
+                numericScore = parseFloat(cleaned);
+            }
+
+            // decide row class by parsed numeric score
+            let rowClass = '';
+            if (!isNaN(numericScore)) {
+                if (numericScore >= 85) rowClass = 'row-high';
+                else if (numericScore >= 65) rowClass = 'row-medium';
+                else rowClass = 'row-low';
+            }
+
+            // prepare display strings
+            const displayScore = (!isNaN(numericScore)) ? numericScore.toFixed(2) + '%' : rawScore || '0%';
+            const rawTotal = (subjectTotalScore === null || subjectTotalScore === undefined) ? '' : String(subjectTotalScore).trim();
+            let numericTotal = Number(rawTotal);
+            if (isNaN(numericTotal)) {
+                const cleanedTotal = rawTotal.replace(/,/g, '').trim();
+                numericTotal = parseFloat(cleanedTotal);
+            }
+            const displayTotal = (!isNaN(numericTotal)) ? numericTotal.toFixed(2) : (rawTotal || '0');
 
             return `
-                <tr class="hover:bg-gray-50 transition-colors duration-150">
+                <tr class="hover:shadow-sm transition-all duration-150 ${rowClass}">
                     <td class="px-4 py-3 text-sm text-gray-700">${index}</td>
                     <td class="px-4 py-3 text-sm font-mono text-gray-700">${studentId}</td>
                     <td class="px-4 py-3 text-sm font-medium text-gray-900">${studentName}</td>
-                    <td class="px-4 py-3 text-sm font-semibold text-blue-700">${score.toFixed(2)}%</td>
-                    <td class="px-4 py-3 text-sm font-semibold text-indigo-700">${subjectTotalScore.toFixed(2)}</td>
-                    <td class="px-4 py-3 text-sm text-green-700 font-medium">${presentCount}</td>
-                    <td class="px-4 py-3 text-sm text-yellow-700 font-medium">${lateCount}</td>
-                    <td class="px-4 py-3 text-sm text-blue-700 font-medium">${excusedCount}</td>
-                    <td class="px-4 py-3 text-sm text-red-700 font-medium">${absentCount}</td>
+                    <td class="px-4 py-3 text-sm cell-score">
+                        <span class="score-badge">${displayScore}</span>
+                    </td>
+                    <td class="px-4 py-3 text-sm cell-total">
+                        <span class="score-badge total">${displayTotal}</span>
+                    </td>
+                    <td class="px-4 py-3 text-sm col-present font-medium">${presentCount}</td>
+                    <td class="px-4 py-3 text-sm col-late font-medium">${lateCount}</td>
+                    <td class="px-4 py-3 text-sm col-excused font-medium">${excusedCount}</td>
+                    <td class="px-4 py-3 text-sm col-absent font-medium">${absentCount}</td>
                 </tr>
             `;
         }).join("");
@@ -199,12 +230,36 @@ function setupScoreAttendanceModal() {
         openModal();
     });
 
+    // Client-side search/filter for the generated table
+    if (searchInput) {
+        searchInput.addEventListener('input', () => {
+            const q = searchInput.value.trim().toLowerCase();
+            const rows = Array.from(tableBody.querySelectorAll('tr'));
+            rows.forEach(tr => {
+                // keep the total/summary row visible
+                const tds = tr.querySelectorAll('td');
+                if (!tds || tds.length <= 1) return;
+                const text = tr.textContent.toLowerCase();
+                if (!q) {
+                    tr.style.display = '';
+                } else {
+                    tr.style.display = text.includes(q) ? '' : 'none';
+                }
+            });
+        });
+    }
+
     if (exportCsvBtn) {
         exportCsvBtn.addEventListener("click", () => {
             const { rows, currentSubject } = collectScoreAttendanceRows();
             if (!rows.length) {
                 return;
             }
+
+            // Loading state
+            const originalText = exportCsvBtn.innerHTML;
+            exportCsvBtn.innerHTML = `<span class="material-symbols-outlined animate-spin" style="vertical-align:middle;">sync</span> Exporting...`;
+            exportCsvBtn.disabled = true;
 
             const csvHeaders = [
                 "#",
@@ -242,6 +297,40 @@ function setupScoreAttendanceModal() {
             const filename = `score_attendance_${safeSubject || "all_subjects"}_${dateStamp}.csv`;
 
             downloadCsv(filename, csvContent);
+
+            // --- Send CSV to teacher's email ---
+            fetch("/send-score-attendance-csv", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ csv_content: csvContent, filename })
+            })
+            .then(res => res.json())
+            .then(data => {
+                if (data.success) {
+                    if (typeof showToast === "function") {
+                        showToast("✓ CSV sent to your email!", "success");
+                    } else {
+                        alert("CSV sent to your email!");
+                    }
+                } else {
+                    if (typeof showToast === "function") {
+                        showToast("✗ Failed to email CSV: " + (data.message || "Unknown error"), "error");
+                    } else {
+                        alert("Failed to email CSV: " + (data.message || "Unknown error"));
+                    }
+                }
+            })
+            .catch(err => {
+                if (typeof showToast === "function") {
+                    showToast("✗ Error sending CSV: " + err, "error");
+                } else {
+                    alert("Error sending CSV: " + err);
+                }
+            })
+            .finally(() => {
+                exportCsvBtn.innerHTML = originalText;
+                exportCsvBtn.disabled = false;
+            });
         });
     }
 

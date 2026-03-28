@@ -125,6 +125,88 @@ let handFramesProcessedA = 0;
 let handFramesProcessedB = 0;
 let diagnosticsSmallestHandArea = null;
 
+// ===================================================================
+// HELPER FUNCTIONS FOR CURRENT CLASS FILTERING
+// ===================================================================
+
+// Helper functions for getting current class info
+function getCurrentSection() {
+    const sectionEl = document.getElementById('currentSection');
+    return sectionEl ? sectionEl.textContent.trim() : '';
+}
+
+function getCurrentGrade() {
+    const gradeEl = document.getElementById('currentGrade');
+    return gradeEl ? gradeEl.textContent.trim() : '';
+}
+
+function getCurrentSubject() {
+    const subjectEl = document.getElementById('currentSubject');
+    return subjectEl ? subjectEl.textContent.trim() : '';
+}
+
+function getCurrentClassInfo() {
+    return {
+        section: getCurrentSection(),
+        grade: getCurrentGrade(),
+        subject: getCurrentSubject()
+    };
+}
+
+// Update all section filters when current class changes
+function updateAllSectionFilters() {
+    // Refresh recitation points
+    loadLiveRecitationPoints();
+    
+    // Refresh students list if modal is open
+    const studentsModal = document.getElementById('studentsListModal');
+    if (studentsModal && studentsModal.classList.contains('show')) {
+        loadStudentsList();
+    }
+    
+    // Refresh manual attendance if modal is open
+    const manualModal = document.getElementById('manualAttendanceModal');
+    if (manualModal && manualModal.classList.contains('show')) {
+        loadManualAttendanceList();
+    }
+    
+    // Refresh attendance summary if modal is open
+    const attendanceModal = document.getElementById('attendanceSummaryModal');
+    if (attendanceModal && attendanceModal.classList.contains('show')) {
+        showAttendanceSummary();
+    }
+    
+    // Update section filter indicator
+    updateSectionFilterIndicator();
+}
+
+// Add section filter indicator to UI
+function updateSectionFilterIndicator() {
+    let indicator = document.getElementById('sectionFilterIndicator');
+    const currentSection = getCurrentSection();
+    const currentGrade = getCurrentGrade();
+    
+    if (!indicator) {
+        indicator = document.createElement('div');
+        indicator.id = 'sectionFilterIndicator';
+        indicator.className = 'alert alert-info alert-sm mt-2';
+        indicator.style.fontSize = '12px';
+        indicator.style.padding = '8px 12px';
+        indicator.style.margin = '10px 0';
+        
+        const sectionFilterContainer = document.querySelector('.section-filter-container') || sectionFilter?.parentElement;
+        if (sectionFilterContainer) {
+            sectionFilterContainer.appendChild(indicator);
+        }
+    }
+    
+
+}
+
+// ===================================================================
+// EXISTING FUNCTIONS (keep your existing implementations)
+// ===================================================================
+
 function clampRecognitionFps(value) {
     const numeric = Number(value);
     if (!Number.isFinite(numeric)) return RECOGNITION_FPS_DEFAULT;
@@ -1337,16 +1419,35 @@ function addAttendanceStatusIndicator() {
     updateAttendanceCounter();
 }
 
-// Show attendance summary
+// Show attendance summary - UPDATED with current section filtering
 async function showAttendanceSummary() {
     try {
         const response = await fetch('/api/today_attendance');
         const result = await response.json();
         
         if (result.success) {
+            // Get current year and section from UI
+            const currentSection = getCurrentSection();
+            const currentGrade = getCurrentGrade();
+
+            // Filter attendance list by current year and section
+            let filteredAttendanceList = result.attendance_list || [];
+            if (currentSection || currentGrade) {
+                filteredAttendanceList = filteredAttendanceList.filter(student => {
+                    const matchSection = currentSection ? String(student.section || '').trim() === currentSection : true;
+                    const matchGrade = currentGrade ? String(student.grade_level || student.grade || '').trim() === currentGrade : true;
+                    return matchSection && matchGrade;
+                });
+            }
+
             const statusSummary = result.status_summary || {};
-            const presentCount = Number(result.present_count ?? result.count ?? 0);
-            const totalCount = Number(result.total_count ?? (result.attendance_list || []).length);
+            const presentCount = filteredAttendanceList.filter(s => s.status === 'Present').length;
+            const totalCount = filteredAttendanceList.length;
+            
+            // Compose badge for year and section
+            let badgeText = '';
+            if (currentGrade) badgeText += currentGrade + ' ';
+            if (currentSection) badgeText += currentSection;
 
             const modalHTML = `
                 <div class="modal fade" id="attendanceSummaryModal" tabindex="-1">
@@ -1355,9 +1456,11 @@ async function showAttendanceSummary() {
                             <div class="modal-header bg-primary text-white">
                                 <h5 class="modal-title">
                                     <i class="fas fa-clipboard-list me-2"></i>
-                                    Today's Attendance Summary
+                                    Attendance Summary
+                                    ${badgeText ? `<span class='badge bg-info ms-2'>${badgeText.trim()}</span>` : ''}
                                 </h5>
-                                <button type="button" class="btn btn-success" style="padding: 0.6rem 1.5rem;" onclick="exportAttendance()">
+                                <button type="button" class="btn btn-success" style="padding: 0.6rem 1.5rem;" onclick="exportAttendance()" id="exportAttendanceBtn">
+                                    <span class="spinner-border spinner-border-sm me-2" style="display:none;" role="status" aria-hidden="true" id="exportAttendanceSpinner"></span>
                                     <i class="fas fa-download me-2"></i>Export
                                 </button>
                                 <button id="notifyAbsenteesBtn" type="button" class="btn btn-warning" style="padding: 0.6rem 1.5rem; margin-left: 0.5rem;">
@@ -1372,10 +1475,10 @@ async function showAttendanceSummary() {
                                 </div>
 
                                 <div class="d-flex flex-wrap gap-2 mb-3">
-                                    <span class="badge bg-success">Present: ${Number(statusSummary.Present || 0)}</span>
-                                    <span class="badge bg-secondary">Absent: ${Number(statusSummary.Absent || 0)}</span>
-                                    <span class="badge bg-warning text-dark">Late: ${Number(statusSummary.Late || 0)}</span>
-                                    <span class="badge bg-info text-dark">Excused: ${Number(statusSummary.Excused || 0)}</span>
+                                    <span class="badge bg-success">Present: ${filteredAttendanceList.filter(s => s.status === 'Present').length}</span>
+                                    <span class="badge bg-secondary">Absent: ${filteredAttendanceList.filter(s => s.status === 'Absent').length}</span>
+                                    <span class="badge bg-warning text-dark">Late: ${filteredAttendanceList.filter(s => s.status === 'Late').length}</span>
+                                    <span class="badge bg-info text-dark">Excused: ${filteredAttendanceList.filter(s => s.status === 'Excused').length}</span>
                                 </div>
                                 
                                 <div class="table-responsive" style="margin-top: 1.5rem; width: 100%;">
@@ -1390,11 +1493,11 @@ async function showAttendanceSummary() {
                                                 <th style="padding: 1rem;">Level</th>
                                                 <th style="padding: 1rem;">Section</th>
                                                 <th style="padding: 1rem;">Status</th>
-                                            </tr>
+                                             </tr>
                                         </thead>
                                         <tbody style="font-size: 1rem;">
-                                            ${result.attendance_list && result.attendance_list.length > 0 ? 
-                                                result.attendance_list.map((student, index) => `
+                                            ${filteredAttendanceList.length > 0 ? 
+                                                filteredAttendanceList.map((student, index) => `
                                                     <tr>
                                                         <td style="padding: 0.9rem;">${index + 1}</td>
                                                         <td style="padding: 0.9rem;">${student.name}</td>
@@ -1409,7 +1512,7 @@ async function showAttendanceSummary() {
                                                                 student.status === 'Late' ? 'bg-warning text-dark' :
                                                                 student.status === 'Excused' ? 'bg-info text-dark' :
                                                                 'bg-secondary'
-                                                            }">${student.status || 'Absent'}</span>
+                                                            }">${student.status || ''}</span
                                                         </td>
                                                     </tr>
                                                 `).join('') : 
@@ -1421,7 +1524,6 @@ async function showAttendanceSummary() {
                             </div>
                             <div class="modal-footer" style="padding: 1.5rem;">
                                 <button type="button" class="btn btn-secondary" style="padding: 0.6rem 1.5rem;" data-bs-dismiss="modal">Close</button>
-                               
                             </div>
                         </div>
                     </div>
@@ -1634,15 +1736,22 @@ async function handleConsecutiveAbsenceAction(event) {
 }
 
 // Export attendance function
-function exportAttendance() {
+async function exportAttendance() {
+    const btn = document.getElementById('exportAttendanceBtn');
+    const spinner = document.getElementById('exportAttendanceSpinner');
+    const modalBody = document.querySelector('#attendanceSummaryModal .modal-body');
+    const tableDiv = modalBody ? modalBody.querySelector('.table-responsive') : null;
+    if (tableDiv) tableDiv.style.display = 'none';
+    if (spinner) spinner.style.display = '';
+    if (btn) btn.disabled = true;
+
+    // Build CSV from table
     const rows = [];
     const table = document.querySelector('#attendanceSummaryModal table tbody');
-
     const csvEscape = (value) => {
         const text = String(value ?? "").replace(/"/g, '""');
         return `"${text}"`;
     };
-    
     if (table) {
         table.querySelectorAll('tr').forEach(row => {
             const cells = row.querySelectorAll('td');
@@ -1661,19 +1770,35 @@ function exportAttendance() {
             }
         });
     }
-    
+    let resultMsg = '';
     if (rows.length > 0) {
-        const csvContent = "data:text/csv;charset=utf-8," 
-            + ["No.,Name,Student ID,College,Department,Level,Section,Status", ...rows].join("\n");
-        
-        const encodedUri = encodeURI(csvContent);
-        const link = document.createElement("a");
-        link.setAttribute("href", encodedUri);
-        link.setAttribute("download", `attendance_${new Date().toISOString().split('T')[0]}.csv`);
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
+        const csvContent = ["No.,Name,Student ID,College,Department,Level,Section,Status", ...rows].join("\n");
+        try {
+            const response = await fetch('/send-score-attendance-csv', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    csv_content: csvContent,
+                    filename: `attendance_${new Date().toISOString().split('T')[0]}.csv`
+                })
+            });
+            const result = await response.json();
+            resultMsg = result.message || (result.success ? 'Attendance CSV sent to your email!' : 'Failed to send attendance email.');
+            if (result.success) {
+                showNotification(resultMsg, 'success');
+            } else {
+                showNotification(resultMsg, 'error');
+            }
+        } catch (error) {
+            showNotification('Error sending attendance email.', 'error');
+        }
+    } else {
+        showNotification('No attendance data to export.', 'error');
     }
+    // Hide spinner, show table
+    if (spinner) spinner.style.display = 'none';
+    if (btn) btn.disabled = false;
+    if (tableDiv) tableDiv.style.display = '';
 }
 
 // Test the attendance API directly
@@ -1796,7 +1921,7 @@ async function getCurrentClassFromSession() {
     }
 }
 
-// Load current class info
+// Load current class info - UPDATED with filter updates
 async function loadCurrentClass() {
     const current = await getCurrentClassFromSession();
 
@@ -1805,9 +1930,12 @@ async function loadCurrentClass() {
         console.log("Section:", current.section);
         console.log("Subject:", current.subject);
         
-        document.getElementById("currentGrade").textContent = current.grade;
-        document.getElementById("currentSection").textContent = current.section;
-        document.getElementById("currentSubject").textContent = current.subject;
+        document.getElementById("currentGrade").textContent = current.grade || '';
+        document.getElementById("currentSection").textContent = current.section || '';
+        document.getElementById("currentSubject").textContent = current.subject || '';
+
+        // Update all filters with the new section
+        updateAllSectionFilters();
 
         // Select the section in the sectionFilter dropdown if it exists
         selectSectionInFilter(current.section);
@@ -2830,6 +2958,19 @@ function connectWebSocket() {
 function sendFrameViaWebSocket() {
     if (!ws || !wsConnected) return;
 
+    // Recover from dropped/partial WS responses that can leave processing flags stuck.
+    const now = performance.now();
+    const PROCESSING_TIMEOUT_MS = 2500;
+    if (isProcessingA && wsLastSentAtByCamera.A && (now - wsLastSentAtByCamera.A) > PROCESSING_TIMEOUT_MS) {
+        console.warn('[WS] Resetting stuck processing flag for camera A');
+        isProcessingA = false;
+    }
+    if (isProcessingB && wsLastSentAtByCamera.B && (now - wsLastSentAtByCamera.B) > PROCESSING_TIMEOUT_MS) {
+        console.warn('[WS] Resetting stuck processing flag for camera B');
+        isProcessingB = false;
+    }
+    isProcessing = isProcessingA || isProcessingB;
+
     const getDownscaledDimensions = (srcW, srcH, maxSide = wsCurrentMaxFrameSide) => {
         if (!srcW || !srcH) return { width: 0, height: 0 };
         const largest = Math.max(srcW, srcH);
@@ -2936,8 +3077,10 @@ function tuneWebSocketTransport(latencyMs) {
 
 // Handle WebSocket messages
 function handleWebSocketMessage(data) {
-    if ((data.camera === 'A' || data.camera === 'B') && data.type === 'recognition_result') {
-        const sentAt = wsLastSentAtByCamera[data.camera] || 0;
+    const normalizedCamera = data && data.camera === 'B' ? 'B' : 'A';
+
+    if (data.type === 'recognition_result') {
+        const sentAt = wsLastSentAtByCamera[normalizedCamera] || 0;
         if (sentAt > 0) {
             const sampleLatency = performance.now() - sentAt;
             if (sampleLatency > 0 && sampleLatency < 5000) {
@@ -2951,12 +3094,14 @@ function handleWebSocketMessage(data) {
     }
 
     // Clear per-camera processing flags if specified
-    if (data.camera === 'A') isProcessingA = false;
-    if (data.camera === 'B') isProcessingB = false;
+    if (data.type === 'recognition_result') {
+        if (normalizedCamera === 'A') isProcessingA = false;
+        if (normalizedCamera === 'B') isProcessingB = false;
+    }
     isProcessing = isProcessingA || isProcessingB;
 
-    if (data.type === 'recognition_result' && (data.camera === 'A' || data.camera === 'B')) {
-        const camera = data.camera;
+    if (data.type === 'recognition_result') {
+        const camera = normalizedCamera;
         const frameSeq = Number(data.frame_seq);
         if (Number.isFinite(frameSeq) && frameSeq > 0) {
             if (frameSeq <= wsLastAppliedFrameSeqByCamera[camera]) {
@@ -3310,6 +3455,9 @@ function drawRecognitionResults(faces, originalCanvas = null, targetOverlay = nu
 // HAND RAISE MODAL FUNCTIONS
 // ===================================================================
 
+const MODAL_FACE_OUTPUT_SIZE = 320;
+const MODAL_FACE_FILL_RATIO = 0.62;
+
 // Show hand raise modal
 function showHandRaiseModal(modalInfo, faceImageData = null) {
     // Only show if we don't already have a modal active and hand detection is enabled
@@ -3342,8 +3490,11 @@ function showHandRaiseModal(modalInfo, faceImageData = null) {
     }
     
     // Prefer provided server-cropped image (already aligned). Fall back to live capture.
-    let faceImageToShow = faceImageData || captureFaceImageFromVideo(modalInfo);
-    const shouldFlip = faceImageData ? false : true; // don't flip server images
+    // Determine source video element for live capture and whether it is visually mirrored.
+    let srcVideo = video;
+    if (modalInfo && modalInfo.camera === 'B' && video2) srcVideo = video2;
+    let faceImageToShow = faceImageData || captureFaceImageFromVideo(modalInfo, srcVideo);
+    const shouldFlip = faceImageData ? false : isVideoElementMirrored(srcVideo);
 
     // Update face image in modal (flip only for live captures)
     updateFaceImageInModal(faceImageToShow, modalInfo, shouldFlip);
@@ -3353,6 +3504,38 @@ function showHandRaiseModal(modalInfo, faceImageData = null) {
     
     // Play notification sound
     playNotificationSound();
+}
+
+function getModalFaceCaptureContext(modalInfo) {
+    if (!modalInfo || !modalInfo.track_id) {
+        return null;
+    }
+
+    const trackId = String(modalInfo.track_id);
+    const preferredCamera = modalInfo.camera === 'B' ? 'B' : 'A';
+    const cameraCandidates = preferredCamera === 'B'
+        ? [
+            { camera: 'B', faces: lastResultsB, frameSize: lastSourceFrameSizeB },
+            { camera: 'A', faces: lastResultsA, frameSize: lastSourceFrameSizeA }
+        ]
+        : [
+            { camera: 'A', faces: lastResultsA, frameSize: lastSourceFrameSizeA },
+            { camera: 'B', faces: lastResultsB, frameSize: lastSourceFrameSizeB }
+        ];
+
+    for (const candidate of cameraCandidates) {
+        const faces = Array.isArray(candidate.faces) ? candidate.faces : [];
+        const matched = faces.find(face => String(face.track_id || '') === trackId && Array.isArray(face.bbox) && face.bbox.length >= 4);
+        if (matched) {
+            return {
+                camera: candidate.camera,
+                bbox: matched.bbox,
+                frameSize: candidate.frameSize || null
+            };
+        }
+    }
+
+    return null;
 }
 
 // Helper function to capture face image from video
@@ -3372,67 +3555,142 @@ function captureFaceImageFromVideo(modalInfo, videoEl = null) {
     canvas.width = srcVideo.videoWidth;
     canvas.height = srcVideo.videoHeight;
     const ctx = canvas.getContext('2d');
-    
+
     try {
-        // Draw current video frame (NO mirror transform for face capture)
+        // Draw current video frame
         ctx.drawImage(srcVideo, 0, 0, canvas.width, canvas.height);
-        
-        // Get face bounding box from modal info
-        let faceBbox = modalInfo.face_bbox;
+
+        const captureContext = getModalFaceCaptureContext(modalInfo);
+
+        // Prefer latest tracked face bbox from recent recognition results.
+        let faceBbox =
+            (captureContext && captureContext.bbox) ||
+            modalInfo.face_bbox ||
+            modalInfo.bbox ||
+            modalInfo.bbox_px ||
+            modalInfo.faceBox;
         if (!faceBbox || faceBbox.length < 4) {
             console.log('No face bbox in modal info:', modalInfo);
             return null;
         }
-        
-        // IMPORTANT: Convert mirrored coordinates to actual coordinates
-        const mirroredX1 = faceBbox[0];
-        const mirroredX2 = faceBbox[2];
-        const actualX1 = canvas.width - mirroredX2;  // Convert to actual coordinates
-        const actualX2 = canvas.width - mirroredX1;  // Convert to actual coordinates
-        const y1 = faceBbox[1];
-        const y2 = faceBbox[3];
-        
-        // Calculate face dimensions
-        const faceWidth = actualX2 - actualX1;
-        const faceHeight = y2 - y1;
-        
-        if (faceWidth <= 10 || faceHeight <= 10) {
-            console.log('Face too small to capture:', faceWidth, faceHeight);
-            return null;
+
+        const sourceFrameSize =
+            (captureContext && captureContext.frameSize) ||
+            modalInfo.frame_size ||
+            modalInfo.source_frame_size ||
+            null;
+
+        const sourceWidth = Number(sourceFrameSize && sourceFrameSize.width) || canvas.width;
+        const sourceHeight = Number(sourceFrameSize && sourceFrameSize.height) || canvas.height;
+        const bboxToVideoScaleX = sourceWidth > 0 ? (canvas.width / sourceWidth) : 1;
+        const bboxToVideoScaleY = sourceHeight > 0 ? (canvas.height / sourceHeight) : 1;
+
+        // Normalize numeric values
+        const x1raw = (Number(faceBbox[0]) || 0) * bboxToVideoScaleX;
+        const y1raw = (Number(faceBbox[1]) || 0) * bboxToVideoScaleY;
+        const x2raw = (Number(faceBbox[2]) || 0) * bboxToVideoScaleX;
+        const y2raw = (Number(faceBbox[3]) || 0) * bboxToVideoScaleY;
+
+        const y1 = Math.max(0, Math.round(Math.min(y1raw, y2raw)));
+        const y2 = Math.min(canvas.height, Math.round(Math.max(y1raw, y2raw)));
+
+        // Try both non-mirrored and mirrored interpretations (some servers send mirrored coords)
+        // Prioritize based on current video mirror state so display aligns with overlay framing.
+        const mirrorLikely = isVideoElementMirrored(srcVideo);
+        const attempts = mirrorLikely
+            ? [
+                { actualX1: canvas.width - x2raw, actualX2: canvas.width - x1raw },
+                { actualX1: x1raw, actualX2: x2raw }
+            ]
+            : [
+                { actualX1: x1raw, actualX2: x2raw },
+                { actualX1: canvas.width - x2raw, actualX2: canvas.width - x1raw }
+            ];
+
+        for (const att of attempts) {
+            const actualX1 = Math.max(0, Math.round(Math.min(att.actualX1, att.actualX2)));
+            const actualX2 = Math.min(canvas.width, Math.round(Math.max(att.actualX1, att.actualX2)));
+            const faceWidth = actualX2 - actualX1;
+            const faceHeight = Math.max(0, y2 - y1);
+
+            if (faceWidth <= 10 || faceHeight <= 10) {
+                continue; // try next interpretation
+            }
+
+            // Keep a stable face scale in output: small face -> tighter crop, large face -> wider crop.
+            const faceMaxSide = Math.max(faceWidth, faceHeight);
+            const maxCropSide = Math.min(canvas.width, canvas.height);
+            const squareSide = Math.max(
+                96,
+                Math.min(maxCropSide, Math.round(faceMaxSide / MODAL_FACE_FILL_RATIO))
+            );
+
+            // Center crop on face with slight upward bias for better framing.
+            const centerX = Math.round((actualX1 + actualX2) / 2);
+            const centerY = Math.round((y1 + y2) / 2 - faceHeight * 0.06);
+
+            let cropX = Math.round(centerX - squareSide / 2);
+            let cropY = Math.round(centerY - squareSide / 2);
+
+            // Clamp to canvas bounds
+            if (cropX < 0) cropX = 0;
+            if (cropY < 0) cropY = 0;
+            if (cropX + squareSide > canvas.width) cropX = Math.max(0, canvas.width - squareSide);
+            if (cropY + squareSide > canvas.height) cropY = Math.max(0, canvas.height - squareSide);
+
+            const faceCanvas = document.createElement('canvas');
+            faceCanvas.width = MODAL_FACE_OUTPUT_SIZE;
+            faceCanvas.height = MODAL_FACE_OUTPUT_SIZE;
+            const faceCtx = faceCanvas.getContext('2d');
+
+            // Draw and scale into fixed output size for backend-consistent processing.
+            faceCtx.drawImage(
+                canvas,
+                cropX, cropY, squareSide, squareSide,
+                0, 0, MODAL_FACE_OUTPUT_SIZE, MODAL_FACE_OUTPUT_SIZE
+            );
+
+            return faceCanvas.toDataURL('image/jpeg', 0.92);
         }
-        
-        // Add padding around face
-        const padding = 40;
-        const cropX = Math.max(0, actualX1 - padding);
-        const cropY = Math.max(0, y1 - padding);
-        const cropWidth = Math.min(canvas.width - cropX, faceWidth + padding * 2);
-        const cropHeight = Math.min(canvas.height - cropY, faceHeight + padding * 2);
-        
-        // Create a new canvas for the cropped face
-        const faceCanvas = document.createElement('canvas');
-        faceCanvas.width = cropWidth;
-        faceCanvas.height = cropHeight;
-        const faceCtx = faceCanvas.getContext('2d');
-        
-        // Crop the face region
-        faceCtx.drawImage(
-            canvas,
-            cropX, cropY, cropWidth, cropHeight,  // Source region
-            0, 0, cropWidth, cropHeight           // Destination region
-        );
-        
-        // Convert to data URL
-        return faceCanvas.toDataURL('image/jpeg', 0.9);
-        
+
+        // If all attempts failed
+        return null;
+
     } catch (error) {
         console.error('Error capturing face image:', error);
         return null;
     }
 }
 
+// Detect if a video element is visually mirrored via CSS transform
+function isVideoElementMirrored(videoEl) {
+    if (!videoEl) return false;
+    try {
+        const style = window.getComputedStyle(videoEl);
+        const transform = style && style.transform ? style.transform : '';
+        if (!transform || transform === 'none') return false;
+        // matrix(a, b, c, d, tx, ty) -> mirrored if a < 0
+        const matrixMatch = transform.match(/matrix\(([^)]+)\)/);
+        if (matrixMatch) {
+            const parts = matrixMatch[1].split(',').map(s => Number(s.trim()));
+            if (parts.length >= 1 && parts[0] < 0) return true;
+        }
+        // scaleX(-1) or -1 in transform string
+        if (/scaleX\(-?1\)|-1/.test(transform)) return true;
+    } catch (e) {
+        console.warn('Failed to detect video mirror state:', e);
+    }
+    return false;
+}
+
 // Helper function to update face image in modal
 function updateFaceImageInModal(faceImageData, modalInfo, shouldFlip = true) {
-    const faceImageDiv = document.getElementById('modalFaceImage');
+    const faceImageDiv = document.getElementById('modalFaceImage') || document.querySelector('#handRaiseModal #modalFaceImage');
+
+    if (!faceImageDiv) {
+        console.warn('modalFaceImage element not found');
+        return;
+    }
 
     if (!faceImageData) {
         faceImageDiv.innerHTML = `
@@ -3445,64 +3703,15 @@ function updateFaceImageInModal(faceImageData, modalInfo, shouldFlip = true) {
         return;
     }
 
-    if (shouldFlip) {
-        const img = new Image();
-        img.onload = () => {
-            try {
-                const canvas = document.createElement('canvas');
-                canvas.width = img.width;
-                canvas.height = img.height;
-                const ctx = canvas.getContext('2d');
-
-                ctx.translate(canvas.width, 0);
-                ctx.scale(-1, 1);
-                ctx.drawImage(img, 0, 0);
-
-                const flippedData = canvas.toDataURL('image/jpeg', 0.9);
-
-                faceImageDiv.innerHTML = `
-                    <div class="text-center">
-                        <img src="${flippedData}" class="img-fluid rounded shadow" 
-                             style="max-height: 200px; border: 3px solid #4facfe; object-fit: cover;" 
-                             alt="${modalInfo.person_name}'s Face">
-                        <p class="text-muted mt-2">${modalInfo.person_name}'s Face</p>
-                    </div>
-                `;
-            } catch (err) {
-                console.error('Error flipping face image:', err);
-                faceImageDiv.innerHTML = `
-                    <div class="text-center">
-                        <img src="${faceImageData}" class="img-fluid rounded shadow" 
-                             style="max-height: 200px; border: 3px solid #4facfe; object-fit: cover;" 
-                             alt="${modalInfo.person_name}'s Face">
-                        <p class="text-muted mt-2">${modalInfo.person_name}'s Face</p>
-                    </div>
-                `;
-            }
-        };
-
-        img.onerror = () => {
-            console.warn('Failed to load face image for flipping, using fallback');
-            faceImageDiv.innerHTML = `
-                <div class="text-center">
-                    <img src="${faceImageData}" class="img-fluid rounded shadow" 
-                         style="max-height: 200px; border: 3px solid #4facfe; object-fit: cover;" 
-                         alt="${modalInfo.person_name}'s Face">
-                    <p class="text-muted mt-2">${modalInfo.person_name}'s Face</p>
-                </div>
-            `;
-        };
-
-        img.src = faceImageData;
-        return;
-    }
-
+    // Use a simple <img> element and CSS flip when required (faster and less error-prone)
+    const flipStyle = shouldFlip ? 'transform: scaleX(-1);' : '';
     faceImageDiv.innerHTML = `
         <div class="text-center">
-            <img src="${faceImageData}" class="img-fluid rounded shadow" 
-                 style="max-height: 200px; border: 3px solid #4facfe; object-fit: cover;" 
-                 alt="${modalInfo.person_name}'s Face">
-            <p class="text-muted mt-2">${modalInfo.person_name}'s Face</p>
+            <img id="modalFaceImageImg" src="${faceImageData}" class="img-fluid rounded shadow" 
+                 style="width:${MODAL_FACE_OUTPUT_SIZE}px;height:${MODAL_FACE_OUTPUT_SIZE}px;max-width:100%;border:3px solid #4facfe;object-fit:cover;${flipStyle}" 
+                 width="${MODAL_FACE_OUTPUT_SIZE}" height="${MODAL_FACE_OUTPUT_SIZE}"
+                 alt="${(modalInfo && modalInfo.person_name) ? modalInfo.person_name + "'s Face" : 'Face'}">
+            <p class="text-muted mt-2">${modalInfo.person_name || 'Person'}'s Face</p>
         </div>
     `;
 }
@@ -4984,18 +5193,29 @@ function normalizeStatusLabel(status) {
     if (text === 'present') return 'Present';
     if (text === 'late') return 'Late';
     if (text === 'excused') return 'Excused';
-    return 'Absent';
+    if (text === 'absent') return 'Absent';
+    if (text === 'not marked') return 'Not Marked';
+    return 'Not Marked';
 }
 
 function getStatusBadgeClass(status) {
     if (status === 'Present') return 'bg-success';
     if (status === 'Late') return 'bg-warning text-dark';
     if (status === 'Excused') return 'bg-info text-dark';
+    if (status === 'Not Marked') return 'bg-light text-dark border';
     return 'bg-secondary';
 }
 
 function formatSectionBadgeText() {
-    return selectedSection ? `Section: ${selectedSection}` : 'All Sections';
+    const currentSection = getCurrentSection();
+    const currentGrade = getCurrentGrade();
+    if (currentSection || currentGrade) {
+        let text = '';
+        if (currentGrade) text += currentGrade + ' ';
+        if (currentSection) text += currentSection;
+        return text.trim();
+    }
+    return 'All Sections';
 }
 
 function renderManualAttendanceTable(rows) {
@@ -5013,8 +5233,16 @@ function renderManualAttendanceTable(rows) {
         const key = getManualAttendanceRowKey(student);
         const status = normalizeStatusLabel(student.current_status);
         const actions = statusOptions.map((option) => {
-            const variant = option === status ? 'btn-primary' : 'btn-outline-primary';
-            return `<button type="button" class="btn btn-sm ${variant}" onclick="setManualAttendance('${key}', '${option}')">${option}</button>`;
+            // Do not highlight the 'Absent' button if status is Not Marked
+            let btnClass = 'btn btn-sm btn-outline-primary';
+            if (option === status && status !== 'Not Marked' && option !== 'Absent') {
+                btnClass = 'btn btn-sm btn-primary';
+            }
+            // Prevent highlighting 'Absent' if status is Not Marked
+            if (option === 'Absent' && (status === 'Not Marked' || status !== 'Absent')) {
+                btnClass = 'btn btn-sm btn-outline-primary';
+            }
+            return `<button type="button" class="${btnClass}" onclick="setManualAttendance('${key}', '${option}')">${option}</button>`;
         }).join(' ');
 
         return `
@@ -5063,7 +5291,22 @@ window.loadManualAttendanceList = async function() {
         errorEl.style.display = 'none';
         errorEl.textContent = '';
     }
-    if (sectionBadge) sectionBadge.textContent = formatSectionBadgeText();
+
+    // Always use the current section and year from the UI for filtering and display
+    const currentSection = getCurrentSection();
+    const currentGrade = getCurrentGrade();
+    
+    // Update the section badge in the modal
+    if (sectionBadge) {
+        if (currentSection || currentGrade) {
+            let badgeText = '';
+            if (currentGrade) badgeText += currentGrade + ' ';
+            if (currentSection) badgeText += currentSection;
+            sectionBadge.textContent = badgeText.trim();
+        } else {
+            sectionBadge.textContent = 'All Sections';
+        }
+    }
 
     try {
         const [studentsResponse, attendanceResponse] = await Promise.all([
@@ -5086,18 +5329,29 @@ window.loadManualAttendanceList = async function() {
             attendanceByInternalId.set(String(record.student_id), normalizeStatusLabel(record.status));
         });
 
-        const scopedStudents = selectedSection
-            ? rawStudents.filter((student) => String(student.section || '').trim() === selectedSection)
-            : rawStudents;
+        // Filter by current section and grade from the UI
+        let scopedStudents = rawStudents;
+        if (currentSection) {
+            scopedStudents = scopedStudents.filter((student) => String(student.section || '').trim() === currentSection);
+        }
+        if (currentGrade) {
+            scopedStudents = scopedStudents.filter((student) => {
+                const studentGrade = String(student.grade_level || student.grade || '').trim();
+                return studentGrade === currentGrade;
+            });
+        }
 
-        manualAttendanceRows = scopedStudents.map((student) => ({
-            id: student.id,
-            student_id: student.student_id,
-            name: student.name || `${student.first_name || ''} ${student.last_name || ''}`.trim(),
-            grade_level: student.grade_level || '-',
-            section: student.section || '-',
-            current_status: attendanceByInternalId.get(String(student.id)) || 'Absent'
-        }));
+        manualAttendanceRows = scopedStudents.map((student) => {
+            const attendanceStatus = attendanceByInternalId.get(String(student.id));
+            return {
+                id: student.id,
+                student_id: student.student_id,
+                name: student.name || `${student.first_name || ''} ${student.last_name || ''}`.trim(),
+                grade_level: student.grade_level || '-',
+                section: student.section || '-',
+                current_status: attendanceStatus ? normalizeStatusLabel(attendanceStatus) : 'Not Marked'
+            };
+        });
 
         renderManualAttendanceTable(manualAttendanceRows);
     } catch (error) {
@@ -5126,6 +5380,13 @@ window.showManualAttendanceModal = async function() {
         });
     }
 
+    // Show current filter info
+    const currentSection = getCurrentSection();
+    const currentGrade = getCurrentGrade();
+    if (currentSection || currentGrade) {
+        showNotification(`Loading attendance for ${currentGrade} ${currentSection}`, 'info');
+    }
+
     await loadManualAttendanceList();
     manualAttendanceModal.show();
 };
@@ -5137,9 +5398,17 @@ window.setManualAttendance = async function(studentKey, status) {
         return;
     }
 
+    // Only allow valid statuses to be sent
+    const validStatuses = ['Present', 'Absent', 'Late', 'Excused'];
+    let sendStatus = normalizeStatusLabel(status);
+    if (!validStatuses.includes(sendStatus)) {
+        showNotification('Invalid status selected.', 'error');
+        return;
+    }
+
     const payload = {
         student_id: row.student_id,
-        status: normalizeStatusLabel(status)
+        status: sendStatus
     };
 
     try {
@@ -5155,7 +5424,7 @@ window.setManualAttendance = async function(studentKey, status) {
             throw new Error(result.message || 'Failed to update attendance');
         }
 
-        row.current_status = normalizeStatusLabel(status);
+        row.current_status = sendStatus;
         filterManualAttendanceList();
         showNotification(`${row.name}: ${row.current_status}`, 'success');
     } catch (error) {
@@ -5193,8 +5462,10 @@ window.showStudentsListModal = async function() {
     studentsListModal.show();
     
     // Show notification about section filter
-    if (selectedSection) {
-        showNotification(`Showing students from section: ${selectedSection}`, 'info');
+    const currentSection = getCurrentSection();
+    const currentGrade = getCurrentGrade();
+    if (currentSection || currentGrade) {
+        showNotification(`Showing students from ${currentGrade} ${currentSection}`, 'info');
     } else {
         showNotification('Showing all students from all sections', 'info');
     }
@@ -5203,8 +5474,13 @@ window.showStudentsListModal = async function() {
     setTimeout(() => {
         const modalTitle = document.querySelector('#studentsListModal .modal-title');
         if (modalTitle) {
-            if (selectedSection) {
-                modalTitle.innerHTML = `<i class="fas fa-users me-2"></i>Students List - <span class="badge bg-primary">${selectedSection}</span>`;
+            const currentSection = getCurrentSection();
+            const currentGrade = getCurrentGrade();
+            if (currentSection || currentGrade) {
+                let badgeText = '';
+                if (currentGrade) badgeText += currentGrade + ' ';
+                if (currentSection) badgeText += currentSection;
+                modalTitle.innerHTML = `<i class="fas fa-users me-2"></i>Students List - <span class="badge bg-primary">${badgeText.trim()}</span>`;
             } else {
                 modalTitle.innerHTML = `<i class="fas fa-users me-2"></i>Students List - <span class="badge bg-secondary">All Sections</span>`;
             }
@@ -5238,7 +5514,7 @@ window.showStudentsListModal = async function() {
     }, 50);
 };
 
-// Load students from database
+// Load students from database - UPDATED with current section filtering
 async function loadStudentsList() {
     const container = document.getElementById('studentsListContainer');
     const loadingSpinner = document.getElementById('studentsLoadingSpinner');
@@ -5268,15 +5544,27 @@ async function loadStudentsList() {
         // Hide loading
         loadingSpinner.style.display = 'none';
         
-        // Filter by section if section is selected
+        // Filter by current section and grade from UI
+        const currentSection = getCurrentSection();
+        const currentGrade = getCurrentGrade();
+        
         let filteredBySection = allStudentsData;
-        if (selectedSection) {
-            filteredBySection = allStudentsData.filter(student => {
+        
+        if (currentSection) {
+            filteredBySection = filteredBySection.filter(student => {
                 const studentSection = (student.section || '').trim();
-                return studentSection === selectedSection;
+                return studentSection === currentSection;
             });
-            console.log(`Filtered students by section "${selectedSection}": ${filteredBySection.length} of ${allStudentsData.length} students`);
         }
+        
+        if (currentGrade) {
+            filteredBySection = filteredBySection.filter(student => {
+                const studentGrade = (student.grade_level || student.grade || '').trim();
+                return studentGrade === currentGrade;
+            });
+        }
+        
+        console.log(`Filtered students by section "${currentSection}" and grade "${currentGrade}": ${filteredBySection.length} of ${allStudentsData.length} students`);
         
         // Update counts
         totalCountEl.textContent = allStudentsData.length;
@@ -5340,6 +5628,11 @@ function createStudentCard(student) {
         imageUrl = `/static/uploads/${imageUrl}`;
     }
     
+    const currentSection = getCurrentSection();
+    const currentGrade = getCurrentGrade();
+    const isMatchingFilter = (currentSection ? sectionInfo === currentSection : true) && 
+                             (currentGrade ? gradeInfo === currentGrade : true);
+    
     col.innerHTML = `
         <div class="card h-100 shadow-sm hover-shadow transition">
             <div class="card-body p-3">
@@ -5377,8 +5670,8 @@ function createStudentCard(student) {
                     <p class="mb-2 text-muted small">
                         <i class="fas fa-users me-1 text-primary"></i>
                         <strong>Section:</strong> 
-                        <span class="badge ${sectionInfo === selectedSection ? 'bg-success' : 'bg-secondary'}" 
-                              title="${sectionInfo === selectedSection ? 'Current section filter' : sectionInfo}">
+                        <span class="badge ${isMatchingFilter ? 'bg-success' : 'bg-secondary'}" 
+                              title="${isMatchingFilter ? 'Current filter match' : sectionInfo}">
                             ${sectionInfo}
                         </span>
                     </p>
@@ -5495,16 +5788,27 @@ window.filterStudentsList = function() {
     const searchInput = document.getElementById('studentSearchInput');
     const searchTerm = searchInput.value.toLowerCase().trim();
     
-    // First filter by section if section is selected
+    // First filter by current section and grade
+    const currentSection = getCurrentSection();
+    const currentGrade = getCurrentGrade();
+    
     let studentsToFilter = allStudentsData;
-    if (selectedSection) {
-        studentsToFilter = allStudentsData.filter(student => {
+    
+    if (currentSection) {
+        studentsToFilter = studentsToFilter.filter(student => {
             const studentSection = (student.section || '').trim();
-            return studentSection === selectedSection;
+            return studentSection === currentSection;
         });
     }
     
-    // If no search term, show section-filtered results
+    if (currentGrade) {
+        studentsToFilter = studentsToFilter.filter(student => {
+            const studentGrade = (student.grade_level || student.grade || '').trim();
+            return studentGrade === currentGrade;
+        });
+    }
+    
+    // If no search term, show filtered results
     if (!searchTerm) {
         renderStudentsList(studentsToFilter);
         document.getElementById('filteredStudentsCount').textContent = studentsToFilter.length;
@@ -5593,6 +5897,34 @@ document.addEventListener('DOMContentLoaded', function() {
         }
         #studentsListContainer .student-details {
             font-size: 0.9rem;
+        }
+        
+        /* Section Filter Indicator */
+        #sectionFilterIndicator {
+            border-radius: 8px;
+            background: linear-gradient(135deg, #e3f2fd 0%, #bbdef5 100%);
+            border-left: 4px solid #2196F3;
+            font-weight: 500;
+            transition: all 0.3s ease;
+        }
+        
+        #sectionFilterIndicator i {
+            color: #2196F3;
+        }
+        
+        /* Manual attendance modal section badge */
+        #manualAttendanceSectionBadge {
+            font-size: 0.9rem;
+            padding: 0.4rem 0.8rem;
+            background-color: #17a2b8;
+            color: white;
+            border-radius: 20px;
+        }
+        
+        /* Attendance summary modal section badge */
+        .modal-title .badge {
+            font-size: 0.85rem;
+            padding: 0.35rem 0.7rem;
         }
     `;
     
