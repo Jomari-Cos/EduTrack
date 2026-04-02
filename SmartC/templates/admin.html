@@ -332,6 +332,30 @@
     th:hover .sort-indicator {
       opacity: 1;
     }
+
+    .password-strength {
+      margin-top: 8px;
+      font-size: 12px;
+      color: #6b7280;
+    }
+
+    .strength-bar {
+      height: 4px;
+      background: #e5e7eb;
+      border-radius: 2px;
+      margin-top: 4px;
+      overflow: hidden;
+    }
+
+    .strength-fill {
+      height: 100%;
+      width: 0%;
+      transition: width 0.3s, background-color 0.3s;
+    }
+
+    .strength-weak { background: #ef4444; width: 33%; }
+    .strength-medium { background: #f59e0b; width: 66%; }
+    .strength-strong { background: #10b981; width: 100%; }
   </style>
 </head>
 
@@ -609,22 +633,22 @@
                 <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
                   <div>
                     <label class="block text-sm font-medium mb-1">First Name *</label>
-                    <input type="text" name="first_name" placeholder="Jane" class="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-blue-300" required />
+                    <input type="text" id="teacherFirstName" name="first_name" placeholder="Jane" class="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-blue-300" autocomplete="off" pattern="[A-Za-z][A-Za-z\s'\-]*" title="Letters only" required />
                   </div>
                   <div>
                     <label class="block text-sm font-medium mb-1">M.I.</label>
-                    <input type="text" name="middle_initial" maxlength="1" placeholder="M" class="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-blue-300" />
+                    <input type="text" id="teacherMiddleInitial" name="middle_initial" maxlength="1" placeholder="M" class="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-blue-300 uppercase" autocomplete="off" oninput="this.value = (this.value || '').replace(/[^A-Za-z]/g, '').toUpperCase().slice(0,1)" />
                   </div>
                   <div>
                     <label class="block text-sm font-medium mb-1">Last Name *</label>
-                    <input type="text" name="last_name" placeholder="Doe" class="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-blue-300" required />
+                    <input type="text" id="teacherLastName" name="last_name" placeholder="Doe" class="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-blue-300" autocomplete="off" pattern="[A-Za-z][A-Za-z\s'\-]*" title="Letters only" required />
                   </div>
                 </div>
 
                 <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mt-4">
                   <div>
                     <label class="block text-sm font-medium mb-1">Date of Birth *</label>
-                    <input type="date" name="date_of_birth" class="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-blue-300" required />
+                    <input type="date" name="date_of_birth" class="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-blue-300" onkeydown="return false" onpaste="return false" ondrop="return false" required />
                   </div>
                   <div>
                     <label class="block text-sm font-medium mb-1">Gender *</label>
@@ -656,11 +680,11 @@
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
                     <label class="block text-sm font-medium mb-1">Contact Number *</label>
-                    <input type="tel" name="contact_info" placeholder="+63 912 345 6789" class="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-blue-300" required />
+                    <input type="tel" id="teacherContact" name="contact_info" value="09" placeholder="09XXXXXXXXX" class="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-blue-300" inputmode="numeric" maxlength="11" minlength="11" pattern="09\d{9}" title="Must start with 09 and contain 11 digits" autocomplete="off" required />
                   </div>
                   <div>
                     <label class="block text-sm font-medium mb-1">Email *</label>
-                    <input type="email" name="teacher_email" placeholder="jane@example.com" class="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-blue-300" required />
+                    <input type="email" name="teacher_email" placeholder="jane@example.com" class="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-blue-300" pattern="[^\s@]+@[^\s@]+\.[^\s@]+" title="Enter a valid email address" required />
                   </div>
                 </div>
 
@@ -668,7 +692,7 @@
                   <div>
                     <label class="block text-sm font-medium mb-1">Teacher ID *</label>
                     <div class="flex gap-2">
-                      <input type="text" name="teacher_id" placeholder="T123" class="flex-1 border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-blue-300" required />
+                      <input type="text" id="teacherIdInput" name="teacher_id" placeholder="Generate teacher ID" class="flex-1 border border-gray-300 rounded-lg p-2 bg-gray-100 text-gray-600 focus:ring-2 focus:ring-blue-300" readonly tabindex="-1" required />
                       <button type="button" id="generateTeacherIdBtn" class="px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 transition-colors whitespace-nowrap">
                         Generate
                       </button>
@@ -711,14 +735,21 @@
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
                     <label class="block text-sm font-medium mb-1">Password *</label>
-                    <input type="password" name="teacher_password" placeholder="••••••" class="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-blue-300" required />
+                    <input type="password" id="teacherPassword" name="teacher_password" placeholder="Enter password (minimum 6 characters)" minlength="6" class="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-blue-300" required />
+                    <div class="password-strength">
+                      <div class="strength-bar">
+                        <div class="strength-fill" id="teacherStrengthFill"></div>
+                      </div>
+                      <span id="teacherStrengthText"></span>
+                    </div>
+                    <p class="text-xs text-gray-500 mt-1">Password must be at least 6 characters.</p>
                   </div>
                   <div>
                     <label class="block text-sm font-medium mb-1">Confirm Password *</label>
                     <input type="password" id="teacherConfirmPassword" placeholder="••••••" class="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-blue-300" required />
                   </div>
                 </div>
-                <p id="passwordError" class="text-red-500 text-sm mt-2 hidden">⚠️ Passwords do not match</p>
+                <p id="passwordError" class="text-red-500 text-sm mt-2 hidden">⚠️ Password must be at least 6 characters and match confirmation.</p>
               </div>
             </div>
 
@@ -749,7 +780,7 @@
             </button>
           </div>
 
-          <form action="{{ url_for('admin.add_student') }}" method="post" enctype="multipart/form-data">
+          <form id="addStudentForm" action="{{ url_for('admin.add_student') }}" method="post" enctype="multipart/form-data">
             <!-- Accordion Section 1: Student Information -->
             <div class="border rounded-lg mb-4">
               <button type="button" class="accordion-toggle w-full px-6 py-4 flex items-center justify-between bg-gray-50 hover:bg-gray-100 transition-colors rounded-t-lg">
@@ -763,22 +794,22 @@
                 <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
                   <div>
                     <label class="block text-sm font-medium mb-1">First Name *</label>
-                    <input name="first_name" placeholder="John" class="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-green-300" required />
+                    <input id="studentFirstName" name="first_name" placeholder="John" class="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-green-300" autocomplete="off" pattern="[A-Za-z][A-Za-z\s'\-]*" title="Letters only" required />
                   </div>
                   <div>
                     <label class="block text-sm font-medium mb-1">M.I.</label>
-                    <input maxlength="1" name="middle_initial" placeholder="M" class="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-green-300" />
+                    <input id="studentMiddleInitial" maxlength="1" name="middle_initial" placeholder="M" class="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-green-300 uppercase" autocomplete="off" oninput="this.value = (this.value || '').replace(/[^A-Za-z]/g, '').toUpperCase().slice(0,1)" />
                   </div>
                   <div>
                     <label class="block text-sm font-medium mb-1">Last Name *</label>
-                    <input name="last_name" placeholder="Smith" class="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-green-300" required />
+                    <input id="studentLastName" name="last_name" placeholder="Smith" class="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-green-300" autocomplete="off" pattern="[A-Za-z][A-Za-z\s'\-]*" title="Letters only" required />
                   </div>
                 </div>
 
                 <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mt-4">
                   <div>
                     <label class="block text-sm font-medium mb-1">Date of Birth *</label>
-                    <input type="date" name="date_of_birth" class="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-green-300" required />
+                    <input type="date" name="date_of_birth" class="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-green-300" onkeydown="return false" onpaste="return false" ondrop="return false" required />
                   </div>
                   <div>
                     <label class="block text-sm font-medium mb-1">Gender *</label>
@@ -807,6 +838,21 @@
                 <span class="material-symbols-outlined">expand_more</span>
               </button>
               <div class="accordion-content px-6 py-4">
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+                  <div>
+                    <label class="block text-sm font-medium mb-1">College *</label>
+                    <select id="studentCollege" name="college" class="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-green-300" required>
+                      <option value="College of Engineering" selected>College of Engineering</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label class="block text-sm font-medium mb-1">Department / Course *</label>
+                    <select id="studentDepartment" name="department" class="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-green-300" required>
+                      <option value="" disabled selected>Select department</option>
+                    </select>
+                  </div>
+                </div>
+
                 <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
                   <div>
                     <label class="block text-sm font-medium mb-1">Grade Level *</label>
@@ -822,10 +868,10 @@
                   </div>
                   <div>
                     <label class="block text-sm font-medium mb-1">Student ID *</label>
-                    <div class="flex gap-2">
-                      <input name="student_id" placeholder="S456" class="flex-1 border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-green-300" required />
-                      <button type="button" id="generateStudentIdBtn" class="px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 transition-colors whitespace-nowrap text-sm">
-                        Generate
+                    <div class="flex flex-col sm:flex-row gap-2">
+                      <input id="studentIdInput" name="student_id" placeholder="Generate student ID" class="min-w-0 flex-1 border border-gray-300 rounded-lg p-2 bg-gray-100 text-gray-600 focus:ring-2 focus:ring-green-300" readonly tabindex="-1" required />
+                      <button type="button" id="generateStudentIdBtn" class="w-full sm:w-auto shrink-0 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors whitespace-nowrap text-sm font-medium">
+                        Generate ID
                       </button>
                     </div>
                   </div>
@@ -846,19 +892,19 @@
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
                     <label class="block text-sm font-medium mb-1">Email *</label>
-                    <input type="email" name="student_email" placeholder="john@example.com" class="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-green-300" required />
+                    <input type="email" name="student_email" placeholder="john@example.com" class="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-green-300" pattern="[^\s@]+@[^\s@]+\.[^\s@]+" title="Enter a valid email address" required />
                   </div>
                   <div>
                     <label class="block text-sm font-medium mb-1">Contact Info *</label>
-                    <input type="tel" name="contact_info" placeholder="+63 912 345 6789" class="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-green-300" required />
+                    <input type="tel" id="studentContact" name="contact_info" value="09" placeholder="09XXXXXXXXX" class="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-green-300" inputmode="numeric" maxlength="11" minlength="11" pattern="09\d{9}" title="Must start with 09 and contain 11 digits" autocomplete="off" required />
                   </div>
                   <div>
                     <label class="block text-sm font-medium mb-1">Guardian Name *</label>
-                    <input name="guardian_name" placeholder="Jane Smith" class="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-green-300" required />
+                    <input id="guardianName" name="guardian_name" placeholder="Jane Smith" class="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-green-300" pattern="[A-Za-z][A-Za-z\s'\-]*" title="Letters only" oninput="this.value = (this.value || '').replace(/[^A-Za-z\s'\-]/g, '')" required />
                   </div>
                   <div>
                     <label class="block text-sm font-medium mb-1">Guardian Contact *</label>
-                    <input type="tel" name="guardian_contact" placeholder="+63 987 654 3210" class="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-green-300" required />
+                    <input type="tel" id="guardianContact" name="guardian_contact" value="09" placeholder="09XXXXXXXXX" class="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-green-300" inputmode="numeric" maxlength="11" minlength="11" pattern="09\d{9}" title="Must start with 09 and contain 11 digits" autocomplete="off" required />
                   </div>
                 </div>
               </div>
@@ -870,7 +916,7 @@
               <button type="button" class="px-6 py-3 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300 transition-colors font-medium" onclick="this.form.reset()">
                 Reset Form
               </button>
-              <button type="button" id="addStudentBtn" class="px-6 py-3 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors font-medium flex items-center gap-2">
+              <button type="submit" id="addStudentBtn" class="px-6 py-3 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors font-medium flex items-center gap-2">
                 <span class="material-symbols-outlined text-sm">person_add</span>
                 Add Student
               </button>
@@ -901,9 +947,21 @@
       </h2>
       <form id="classForm" class="space-y-4">
         <div>
-          <label for="classLevel" class="block text-sm font-medium mb-1">Grade Level</label>
+          <label for="collegeLevel" class="block text-sm font-medium mb-1">College</label>
+          <select id="collegeLevel" class="w-full rounded-lg border border-gray-300 p-2 focus:ring-2 focus:ring-blue-300" required>
+            <option value="" disabled selected>Select college</option>
+          </select>
+        </div>
+        <div>
+          <label for="departmentLevel" class="block text-sm font-medium mb-1">Department</label>
+          <select id="departmentLevel" class="w-full rounded-lg border border-gray-300 p-2 focus:ring-2 focus:ring-blue-300" required>
+            <option value="" disabled selected>Select department</option>
+          </select>
+        </div>
+        <div>
+          <label for="classLevel" class="block text-sm font-medium mb-1">Year Level</label>
           <select id="classLevel" name="class_Level" class="w-full rounded-lg border border-gray-300 p-2 focus:ring-2 focus:ring-blue-300" required>
-            <option value="" disabled selected>Select grade</option>
+            <option value="" disabled selected>Select year level</option>
           </select>
         </div>
         <div>
@@ -927,8 +985,8 @@
   </div>
 
   <!-- Teachers Modal -->
-  <div id="teacherModal" class="fixed inset-0 bg-black bg-opacity-50 hidden items-center justify-center z-50 p-4">
-    <div class="bg-white rounded-lg shadow-lg w-full max-w-7xl p-4 sm:p-6 relative max-h-[90vh] overflow-hidden flex flex-col">
+  <div id="teacherModal" class="fixed inset-0 bg-black bg-opacity-50 hidden items-start sm:items-center justify-center overflow-y-auto z-50 p-3 sm:p-4">
+    <div class="bg-white rounded-lg shadow-lg w-full max-w-6xl p-4 sm:p-6 relative my-4 max-h-[88vh] sm:max-h-[82vh] overflow-hidden flex flex-col">
       <button id="closeModal" class="absolute top-3 right-3 text-gray-500 hover:text-gray-700 text-xl font-bold z-10">×</button>
       
       <!-- Header -->
@@ -1004,7 +1062,7 @@
       </div>
       
       <!-- Table Container -->
-      <div class="overflow-y-auto custom-scrollbar flex-1" style="max-height: 400px;">
+      <div class="overflow-y-auto custom-scrollbar flex-1" style="max-height: 52vh;">
         <table class="min-w-full border border-gray-300 rounded-lg">
           <thead class="bg-purple-100 sticky top-0">
             <tr>
@@ -1058,6 +1116,12 @@
           <option value="100">100 per page</option>
         </select>
       </div>
+
+      <div class="flex justify-end mt-3 pt-3 border-t">
+        <button type="button" id="closeTeacherModalBottom" class="px-4 py-2 rounded-lg bg-gray-200 hover:bg-gray-300 text-sm font-medium">
+          Close
+        </button>
+      </div>
     </div>
   </div>
 
@@ -1070,11 +1134,11 @@
         <input type="hidden" id="editTeacherId" />
         <div>
           <label class="block text-sm font-medium text-gray-700">Name</label>
-          <input id="editName" type="text" class="w-full border rounded px-3 py-2" required />
+          <input id="editName" type="text" class="w-full border rounded px-3 py-2" pattern="[A-Za-z][A-Za-z\s'\-]*" title="Letters only" required />
         </div>
         <div>
           <label class="block text-sm font-medium text-gray-700">Email</label>
-          <input id="editEmail" type="email" class="w-full border rounded px-3 py-2" />
+          <input id="editEmail" type="email" class="w-full border rounded px-3 py-2" pattern="[^\s@]+@[^\s@]+\.[^\s@]+" title="Enter a valid email address" />
         </div>
         <div>
           <label class="block text-sm font-medium text-gray-700">Gender</label>
@@ -1086,7 +1150,7 @@
         </div>
         <div>
           <label class="block text-sm font-medium text-gray-700">Contact Info</label>
-          <input id="editContact" type="text" class="w-full border rounded px-3 py-2" />
+          <input id="editContact" type="tel" class="w-full border rounded px-3 py-2" inputmode="numeric" maxlength="11" pattern="\d{11}" title="Must be exactly 11 digits" />
         </div>
         <div>
           <label class="block text-sm font-medium text-gray-700">Assigned Classes</label>
@@ -1101,8 +1165,8 @@
   </div>
 
   <!-- Students Modal -->
-  <div id="studentsModal" class="hidden fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
-    <div class="bg-white w-full max-w-7xl rounded-lg shadow-lg p-4 sm:p-6 relative max-h-[90vh] overflow-hidden flex flex-col">
+  <div id="studentsModal" class="hidden fixed inset-0 bg-black bg-opacity-50 flex items-start sm:items-center justify-center overflow-y-auto z-50 p-3 sm:p-4">
+    <div class="bg-white w-full max-w-6xl rounded-lg shadow-lg p-4 sm:p-6 relative my-4 max-h-[88vh] sm:max-h-[82vh] overflow-hidden flex flex-col">
       <button id="closeStudentsModal" class="absolute top-3 right-3 text-gray-700 hover:text-gray-900 font-bold text-xl z-10">&times;</button>
       
       <!-- Header -->
@@ -1152,12 +1216,16 @@
         </div>
         
         <!-- Filters Row -->
-        <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <div class="grid grid-cols-2 md:grid-cols-5 gap-3">
           <select id="filterStudentGrade" class="border border-gray-300 rounded-lg p-2 text-sm focus:ring-2 focus:ring-blue-300">
             <option value="">All Grades</option>
             <option value="10">Grade 10</option>
             <option value="11">Grade 11</option>
             <option value="12">Grade 12</option>
+          </select>
+
+          <select id="filterStudentDepartment" class="border border-gray-300 rounded-lg p-2 text-sm focus:ring-2 focus:ring-blue-300">
+            <option value="">All Departments</option>
           </select>
           
           <select name="section_Level" id="Section_level" class="border border-gray-300 rounded-lg p-2 text-sm focus:ring-2 focus:ring-blue-300">
@@ -1193,7 +1261,7 @@
       </div>
       
       <!-- Table Container -->
-      <div class="overflow-auto custom-scrollbar flex-1" style="max-height: 400px;">
+      <div class="overflow-auto custom-scrollbar flex-1" style="max-height: 52vh;">
         <table class="w-full border-collapse border">
           <thead class="bg-blue-100 sticky top-0">
             <tr>
@@ -1207,8 +1275,8 @@
               <th class="border p-2 text-sm cursor-pointer hover:bg-blue-200" onclick="sortStudentsTable('name')">
                 Name <span class="sort-indicator">↕</span>
               </th>
-              <th class="border p-2 text-sm cursor-pointer hover:bg-blue-200" onclick="sortStudentsTable('grade_level')">
-                Grade & Section <span class="sort-indicator">↕</span>
+              <th class="border p-2 text-sm cursor-pointer hover:bg-blue-200" onclick="sortStudentsTable('department')">
+                Program & Level <span class="sort-indicator">↕</span>
               </th>
               <th class="border p-2 text-sm cursor-pointer hover:bg-blue-200 hide-mobile" onclick="sortStudentsTable('email')">
                 Email <span class="sort-indicator">↕</span>
@@ -1247,6 +1315,130 @@
           <option value="100">100 per page</option>
         </select>
       </div>
+
+      <div class="flex justify-end mt-3 pt-3 border-t">
+        <button type="button" id="closeStudentsModalBottom" class="px-4 py-2 rounded-lg bg-gray-200 hover:bg-gray-300 text-sm font-medium">
+          Close
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Student Delete Confirm Modal -->
+  <div id="studentDeleteConfirmModal" class="hidden fixed inset-0 bg-black bg-opacity-60 items-center justify-center p-4" style="z-index: 10000;">
+    <div class="bg-white w-full max-w-md rounded-xl shadow-xl overflow-hidden">
+      <div class="px-5 py-4 border-b bg-red-50 flex items-center gap-2">
+        <span class="material-symbols-outlined text-red-600">warning</span>
+        <h3 class="text-lg font-semibold text-red-700">Archive Student</h3>
+      </div>
+      <div class="px-5 py-4">
+        <p id="studentDeleteConfirmMessage" class="text-sm text-gray-700 leading-relaxed">
+          Are you sure you want to archive this student?
+        </p>
+        <p class="text-xs text-gray-500 mt-2">Archived students are hidden from active lists but kept in the database.</p>
+      </div>
+      <div class="px-5 py-4 border-t flex justify-end gap-2">
+        <button type="button" id="cancelStudentDeleteBtn" class="px-4 py-2 rounded-lg bg-gray-100 hover:bg-gray-200 text-sm font-medium">
+          Cancel
+        </button>
+        <button type="button" id="confirmStudentDeleteBtn" class="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-sm font-medium">
+          Archive
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Edit Student Modal -->
+  <div id="editStudentModal" class="fixed inset-0 bg-black bg-opacity-50 hidden items-center justify-center z-50 p-4">
+    <div class="bg-white rounded-lg shadow-lg w-full max-w-3xl p-6 relative max-h-[90vh] overflow-y-auto">
+      <button id="closeEditStudentModal" class="absolute top-3 right-3 text-gray-500 hover:text-gray-700 text-xl font-bold">×</button>
+      <h2 class="text-2xl font-bold mb-4 text-yellow-600">Edit Student</h2>
+
+      <form id="editStudentForm" class="space-y-4">
+        <input type="hidden" id="editStudentId" />
+
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div>
+            <label class="block text-sm font-medium mb-1">First Name</label>
+            <input id="editStudentFirstName" type="text" class="w-full border rounded px-3 py-2" required />
+          </div>
+          <div>
+            <label class="block text-sm font-medium mb-1">Middle Initial</label>
+            <input id="editStudentMiddleInitial" maxlength="1" type="text" class="w-full border rounded px-3 py-2 uppercase" />
+          </div>
+          <div>
+            <label class="block text-sm font-medium mb-1">Last Name</label>
+            <input id="editStudentLastName" type="text" class="w-full border rounded px-3 py-2" required />
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div>
+            <label class="block text-sm font-medium mb-1">Student ID</label>
+            <input id="editStudentStudentId" type="text" class="w-full border rounded px-3 py-2" required />
+          </div>
+          <div>
+            <label class="block text-sm font-medium mb-1">Email</label>
+            <input id="editStudentEmail" type="email" class="w-full border rounded px-3 py-2" required />
+          </div>
+          <div>
+            <label class="block text-sm font-medium mb-1">Gender</label>
+            <select id="editStudentGender" class="w-full border rounded px-3 py-2">
+              <option value="">Select Gender</option>
+              <option value="Male">Male</option>
+              <option value="Female">Female</option>
+              <option value="Other">Other</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-sm font-medium mb-1">College</label>
+            <select id="editStudentCollege" class="w-full border rounded px-3 py-2">
+              <option value="College of Engineering">College of Engineering</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-sm font-medium mb-1">Department / Course</label>
+            <select id="editStudentDepartment" class="w-full border rounded px-3 py-2">
+              <option value="">Select department</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-sm font-medium mb-1">Grade Level</label>
+            <input id="editStudentGradeLevel" type="text" class="w-full border rounded px-3 py-2" required />
+          </div>
+          <div>
+            <label class="block text-sm font-medium mb-1">Section</label>
+            <input id="editStudentSection" type="text" class="w-full border rounded px-3 py-2" required />
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-sm font-medium mb-1">Student Contact</label>
+            <input id="editStudentContact" type="tel" class="w-full border rounded px-3 py-2" inputmode="numeric" maxlength="11" />
+          </div>
+          <div>
+            <label class="block text-sm font-medium mb-1">Guardian Name</label>
+            <input id="editStudentGuardianName" type="text" class="w-full border rounded px-3 py-2" required />
+          </div>
+        </div>
+
+        <div>
+          <label class="block text-sm font-medium mb-1">Guardian Contact</label>
+          <input id="editStudentGuardianContact" type="tel" class="w-full border rounded px-3 py-2" inputmode="numeric" maxlength="11" required />
+        </div>
+
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" id="cancelEditStudentBtn" class="px-4 py-2 bg-gray-300 rounded hover:bg-gray-400">Cancel</button>
+          <button type="submit" class="px-4 py-2 bg-yellow-500 text-white rounded hover:bg-yellow-600">Save Changes</button>
+        </div>
+      </form>
     </div>
   </div>
 
@@ -1336,27 +1528,42 @@
             </div>
           </div>
 
-          <!-- Grade Configuration Section -->
+          <!-- College Configuration Section -->
           <div class="border-b pb-4">
-            <h3 class="text-lg font-semibold mb-4 text-gray-800">Grade Configuration</h3>
-            <p class="text-sm text-gray-600 mb-4">Configure grade levels and their corresponding sections and subjects.</p>
+            <h3 class="text-lg font-semibold mb-4 text-gray-800">College Campus Configuration</h3>
+            <p class="text-sm text-gray-600 mb-4">Configure RTU Pasig structure by college, department, year level, section, and teacher subjects.</p>
             
             <div class="mb-4">
-              <label class="block text-sm font-medium mb-2">Grade Levels <span class="text-red-500">*</span></label>
-              <p class="text-xs text-gray-500 mb-2">Add all grade levels your school offers</p>
+              <label class="block text-sm font-medium mb-2">Colleges <span class="text-red-500">*</span></label>
+              <p class="text-xs text-gray-500 mb-2">Add colleges in your campus (for example: College of Engineering, College of Accountancy)</p>
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-3 mb-3">
+                <div>
+                  <label for="campusName" class="block text-xs font-medium text-gray-600 mb-1">Campus Name</label>
+                  <input id="campusName" type="text" class="w-full border border-gray-300 rounded-lg p-2 text-sm focus:ring-2 focus:ring-orange-300" placeholder="Rizal Technological University - Pasig Campus" />
+                </div>
+                <div class="flex items-end gap-2">
+                  <button type="button" id="loadRtuTemplateBtn" class="px-3 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 text-sm">Load RTU Pasig Template</button>
+                  <button type="button" id="loadExpandedRtuTemplateBtn" class="px-3 py-2 bg-indigo-100 text-indigo-700 rounded-lg hover:bg-indigo-200 text-sm">Load Expanded Template</button>
+                </div>
+              </div>
+              <div class="flex flex-wrap items-center gap-2 mb-3">
+                <button type="button" id="exportHierarchyBtn" class="px-3 py-1.5 bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 text-sm">Export Hierarchy JSON</button>
+                <button type="button" id="importHierarchyBtn" class="px-3 py-1.5 bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 text-sm">Import Hierarchy JSON</button>
+                <input type="file" id="importHierarchyFile" accept="application/json" class="hidden" />
+              </div>
               <div id="gradeLevelsList" class="space-y-2"></div>
-              <button type="button" id="addGradeBtn" class="mt-2 px-3 py-1 bg-blue-500 text-white rounded-lg hover:bg-blue-600 text-sm">+ Add Grade Level</button>
+              <button type="button" id="addGradeBtn" class="mt-2 px-3 py-1 bg-blue-500 text-white rounded-lg hover:bg-blue-600 text-sm">+ Add College</button>
             </div>
 
             <div class="mb-4">
-              <label class="block text-sm font-medium mb-2">Sections by Grade</label>
-              <p class="text-xs text-gray-500 mb-2">Define section names for each grade</p>
+              <label class="block text-sm font-medium mb-2">Departments, Years, and Sections</label>
+              <p class="text-xs text-gray-500 mb-2">Inside each college, define departments, then year levels, then sections.</p>
               <div id="sectionsList" class="space-y-3"></div>
             </div>
 
             <div class="mb-4">
-              <label class="block text-sm font-medium mb-2">Subjects by Grade</label>
-              <p class="text-xs text-gray-500 mb-2">Add subjects taught in each grade level</p>
+              <label class="block text-sm font-medium mb-2">Subjects by Department and Year</label>
+              <p class="text-xs text-gray-500 mb-2">Set teacher subjects per department and year level.</p>
               <div id="subjectsList" class="space-y-3"></div>
             </div>
           </div>
@@ -1364,7 +1571,7 @@
           <!-- Default Formula Weights Section -->
           <div class="border-b pb-4">
             <h3 class="text-lg font-semibold mb-4 text-gray-800">Default Scoring Formula</h3>
-            <p class="text-sm text-gray-600 mb-4">Set the default calculation formula for student performance.</p>
+            <p class="text-sm text-gray-600 mb-4">Set default weights and separate formulas used as baseline for teacher configurations.</p>
             <div class="space-y-4">
               <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
@@ -1385,6 +1592,66 @@
                 <label for="allowTeacherOverride" class="text-sm">
                   <span class="font-medium">Allow teachers to customize their own formula</span>
                 </label>
+              </div>
+
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label class="block text-sm font-medium mb-1">Default Recitation Formula</label>
+                  <textarea id="defaultRecitationFormula" rows="3" class="w-full border border-gray-300 rounded-lg p-2 font-mono text-sm focus:ring-2 focus:ring-orange-300" placeholder="raw_average"></textarea>
+                  <p class="text-xs text-gray-500 mt-1">Vars: raw_average, total_points, score_entries, subject_count</p>
+                </div>
+                <div>
+                  <label class="block text-sm font-medium mb-1">Default Attendance Formula</label>
+                  <textarea id="defaultAttendanceFormula" rows="3" class="w-full border border-gray-300 rounded-lg p-2 font-mono text-sm focus:ring-2 focus:ring-orange-300" placeholder="attendance_rate"></textarea>
+                  <p class="text-xs text-gray-500 mt-1">Vars: attendance_rate, present_count, late_count, absent_count, total_days</p>
+                </div>
+              </div>
+              <div id="adminFormulaValidation" class="hidden text-sm rounded-lg px-3 py-2"></div>
+
+              <div class="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-4">
+                <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                  <h4 class="font-semibold text-gray-800">Test Default Formulas</h4>
+                  <button type="button" id="testAdminFormulaBtn" class="px-3 py-1.5 text-sm bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition">
+                    Test Formula
+                  </button>
+                </div>
+
+                <div class="flex flex-wrap gap-2">
+                  <button type="button" class="admin-test-profile-btn px-3 py-1 text-xs border rounded hover:bg-white" data-profile="high">High Performer</button>
+                  <button type="button" class="admin-test-profile-btn px-3 py-1 text-xs border rounded hover:bg-white" data-profile="average">Average Student</button>
+                  <button type="button" class="admin-test-profile-btn px-3 py-1 text-xs border rounded hover:bg-white" data-profile="risk">At Risk Student</button>
+                </div>
+
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 text-sm">
+                  <div class="bg-blue-50 border border-blue-100 rounded p-3">
+                    <p class="font-medium text-blue-800 mb-2">Recitation Variables</p>
+                    <div class="grid grid-cols-2 gap-2">
+                      <label class="text-gray-600">raw_average<input id="adminTestRawAverage" type="number" step="0.01" value="85" class="mt-1 w-full border rounded px-2 py-1"></label>
+                      <label class="text-gray-600">total_points<input id="adminTestTotalPoints" type="number" step="0.01" value="340" class="mt-1 w-full border rounded px-2 py-1"></label>
+                      <label class="text-gray-600">score_entries<input id="adminTestScoreEntries" type="number" step="1" value="4" class="mt-1 w-full border rounded px-2 py-1"></label>
+                      <label class="text-gray-600">subject_count<input id="adminTestSubjectCount" type="number" step="1" value="4" class="mt-1 w-full border rounded px-2 py-1"></label>
+                    </div>
+                  </div>
+
+                  <div class="bg-green-50 border border-green-100 rounded p-3">
+                    <p class="font-medium text-green-800 mb-2">Attendance Variables</p>
+                    <div class="grid grid-cols-2 gap-2">
+                      <label class="text-gray-600">attendance_rate<input id="adminTestAttendanceRate" type="number" step="0.01" value="90" class="mt-1 w-full border rounded px-2 py-1"></label>
+                      <label class="text-gray-600">present_count<input id="adminTestPresentCount" type="number" step="1" value="18" class="mt-1 w-full border rounded px-2 py-1"></label>
+                      <label class="text-gray-600">late_count<input id="adminTestLateCount" type="number" step="1" value="2" class="mt-1 w-full border rounded px-2 py-1"></label>
+                      <label class="text-gray-600">absent_count<input id="adminTestAbsentCount" type="number" step="1" value="1" class="mt-1 w-full border rounded px-2 py-1"></label>
+                      <label class="text-gray-600 col-span-2">total_days<input id="adminTestTotalDays" type="number" step="1" value="21" class="mt-1 w-full border rounded px-2 py-1"></label>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="bg-white border rounded p-3">
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-sm">
+                    <p class="font-medium text-blue-700">Recitation Result: <span id="adminRecitationTestOutput" class="font-bold text-gray-900">-</span></p>
+                    <p class="font-medium text-green-700">Attendance Result: <span id="adminAttendanceTestOutput" class="font-bold text-gray-900">-</span></p>
+                  </div>
+                  <p id="adminFormulaTestMessage" class="text-xs text-gray-500 mt-2">Click Test Formula to preview outputs.</p>
+                </div>
               </div>
             </div>
           </div>
@@ -1408,6 +1675,14 @@
             </div>
           </div>
 
+          <div class="pb-4 border-t pt-4">
+            <label class="inline-flex items-center gap-2 text-sm text-gray-700">
+              <input id="migrateStudentAcademics" type="checkbox" class="w-4 h-4" checked>
+              <span>Safely migrate existing student college/department/year/section names when hierarchy labels are renamed</span>
+            </label>
+            <p class="text-xs text-gray-500 mt-1">Migration is conservative and only applies index-aligned renames to avoid accidental remapping.</p>
+          </div>
+
           <div class="flex justify-end gap-3 pt-4 border-t">
             <button type="button" id="cancelSettingsBtn" class="px-6 py-2 rounded-lg bg-red-500 text-white hover:bg-red-600 font-medium">Cancel</button>
             <button type="submit" class="px-6 py-2 rounded-lg bg-green-500 text-white hover:bg-green-600 font-medium">Save Settings</button>
@@ -1419,7 +1694,6 @@
 
   <script src="{{ url_for('static', filename='js/adminJS.js') }}"></script>
   <script src="{{ url_for('static', filename='js/admin-settings.js') }}"></script>
-  <script src="{{ url_for('static', filename='js/virtual-keyboard.js') }}"></script>
   
   <script>
     // Modern Admin Dashboard JS
@@ -1590,6 +1864,20 @@
         }
       });
 
+      document.getElementById('closeTeacherModalBottom')?.addEventListener('click', function() {
+        if (teacherModal) {
+          teacherModal.classList.add('hidden');
+          teacherModal.classList.remove('flex');
+        }
+      });
+
+      document.getElementById('closeStudentsModalBottom')?.addEventListener('click', function() {
+        if (studentsModal) {
+          studentsModal.classList.add('hidden');
+          studentsModal.classList.remove('flex');
+        }
+      });
+
       document.getElementById('closeSettingsModal')?.addEventListener('click', function() {
         if (systemSettingsModal) {
           systemSettingsModal.classList.add('hidden');
@@ -1607,6 +1895,17 @@
             }
           });
         }
+      });
+
+      document.addEventListener('keydown', function(e) {
+        if (e.key !== 'Escape') return;
+
+        [teacherModal, studentsModal, systemSettingsModal].forEach(modal => {
+          if (modal && !modal.classList.contains('hidden')) {
+            modal.classList.add('hidden');
+            modal.classList.remove('flex');
+          }
+        });
       });
 
       // Close mobile sidebar when clicking outside

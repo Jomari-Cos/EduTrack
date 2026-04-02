@@ -453,9 +453,11 @@ function initViewButtons() {
             const studentId = card.dataset.studentId || 'N/A';  // Fixed: use camelCase
             const grade = card.dataset.grade || 'N/A';
             const section = card.dataset.section || 'N/A';
+            const college = card.dataset.college || 'College of Engineering';
+            const department = card.dataset.department || 'Computer Engineering';
             const imageUrl = card.dataset.image || '';
 
-            console.log("📝 Setting modal data:", { studentName, studentId, grade, section, imageUrl });
+            console.log("📝 Setting modal data:", { studentName, studentId, grade, section, college, department, imageUrl });
 
             // Update modal header information
             const modalStudentName = document.querySelector('.modal-student-name');
@@ -475,8 +477,9 @@ function initViewButtons() {
                 console.log("✅ Set student name:", studentName);
             }
             if (modalStudentClass) {
-                modalStudentClass.textContent = `Grade ${grade} - Section ${section}`;
-                console.log("✅ Set class:", `Grade ${grade} - Section ${section}`);
+                const classLabel = `${college} - ${department} | Level ${grade} - ${section}`;
+                modalStudentClass.textContent = classLabel;
+                console.log("✅ Set class:", classLabel);
             }
             if (modalStudentId) {
                 modalStudentId.textContent = studentId;

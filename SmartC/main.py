@@ -1,4 +1,5 @@
 from flask import Flask, render_template, request, jsonify, redirect, url_for, Response, session, flash, send_from_directory
+from flask_sock import Sock
 import cv2
 from werkzeug.utils import secure_filename
 import os
@@ -16,6 +17,7 @@ import pickle
 import threading
 import time
 import json
+import ast
 from datetime import date
 
 # Load environment variables
@@ -32,13 +34,17 @@ import io
 from PIL import Image
 import face_system
 import threading
-from sqlalchemy import func
-from Sub_app.models import db, Student, Teacher, Attendance, Score, SystemSettings, get_student_analytics, evaluate_student_status, PasswordResetToken
+from sqlalchemy import and_, case, func, inspect, or_, text
+from sqlalchemy.exc import SQLAlchemyError
+from Sub_app.models import db, Student, Teacher, Attendance, Score, SystemSettings, get_student_analytics, evaluate_student_status, PasswordResetToken, TeacherFormulaSettings, SystemFormulaSettings
 from Sub_app.admin import admin_bp
 from Sub_app.update_attendance import attendance_bp
 
 app = Flask(__name__)
 app.secret_key = os.getenv("SECRET_KEY", "fallback-secret-key-change-me")
+
+# Initialize WebSocket support
+sock = Sock(app)
 
 # Development Config - Auto-reload templates
 app.config["TEMPLATES_AUTO_RELOAD"] = True
@@ -50,6 +56,34 @@ DATABASE_PATH = os.path.join(BASE_DIR, 'instance', 'smartclassroom.db')
 app.config["SQLALCHEMY_DATABASE_URI"] = f"sqlite:///{DATABASE_PATH}"
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
 db.init_app(app)
+
+
+def ensure_student_academic_columns():
+    """Add missing student academic columns for existing SQLite databases."""
+    try:
+        inspector = inspect(db.engine)
+        columns = {col["name"] for col in inspector.get_columns("student")}
+        statements = []
+
+        if "college" not in columns:
+            statements.append(
+                "ALTER TABLE student ADD COLUMN college VARCHAR(120) NOT NULL DEFAULT 'College of Engineering'"
+            )
+        if "department" not in columns:
+            statements.append(
+                "ALTER TABLE student ADD COLUMN department VARCHAR(120) NOT NULL DEFAULT 'Computer Engineering'"
+            )
+
+        if statements:
+            with db.engine.begin() as conn:
+                for stmt in statements:
+                    conn.execute(text(stmt))
+    except Exception as exc:
+        print(f"Warning: could not ensure student academic columns: {exc}")
+
+
+with app.app_context():
+    ensure_student_academic_columns()
 
 # Register Blueprints
 app.register_blueprint(admin_bp)
@@ -639,6 +673,213 @@ def reset_password():
         })
 
 
+def _normalize_class_value(value):
+    return str(value or "").strip().lower()
+
+
+def _get_teacher_class_pairs(teacher):
+    """Return normalized class scopes assigned to a teacher."""
+    scopes = []
+    if not teacher:
+        return scopes
+
+    seen = set()
+    for class_info in teacher.get_classes():
+        if not isinstance(class_info, dict):
+            continue
+
+        college = class_info.get("college") or class_info.get("college_level")
+        department = class_info.get("department") or class_info.get("department_level")
+        grade = class_info.get("grade") or class_info.get("grade_level") or class_info.get("class_Level")
+        section = class_info.get("section") or class_info.get("strand") or class_info.get("section_Level")
+
+        grade_key = _normalize_class_value(grade)
+        section_key = _normalize_class_value(section)
+        if not grade_key or not section_key:
+            continue
+
+        scope = {
+            "college": _normalize_class_value(college),
+            "department": _normalize_class_value(department),
+            "grade": grade_key,
+            "section": section_key,
+        }
+
+        dedupe_key = (scope["college"], scope["department"], scope["grade"], scope["section"])
+        if dedupe_key in seen:
+            continue
+        seen.add(dedupe_key)
+        scopes.append(scope)
+
+    return scopes
+
+
+def _scope_matches_values(college, department, grade, section, teacher_class_pairs):
+    if not teacher_class_pairs:
+        return False
+
+    grade_key = _normalize_class_value(grade)
+    section_key = _normalize_class_value(section)
+    college_key = _normalize_class_value(college)
+    department_key = _normalize_class_value(department)
+
+    for scope in teacher_class_pairs:
+        if scope.get("grade") != grade_key or scope.get("section") != section_key:
+            continue
+        if scope.get("college") and scope.get("college") != college_key:
+            continue
+        if scope.get("department") and scope.get("department") != department_key:
+            continue
+        return True
+
+    return False
+
+
+def _student_matches_teacher_classes(student, teacher_class_pairs):
+    if not student:
+        return False
+    return _scope_matches_values(
+        getattr(student, "college", ""),
+        getattr(student, "department", ""),
+        getattr(student, "grade_level", ""),
+        getattr(student, "section", ""),
+        teacher_class_pairs,
+    )
+
+
+def _analytics_row_matches_teacher_classes(row, teacher_class_pairs):
+    return _scope_matches_values(
+        row.get("college", ""),
+        row.get("department", ""),
+        row.get("grade_level", ""),
+        row.get("section", ""),
+        teacher_class_pairs,
+    )
+
+
+def _get_selected_teacher_class_from_session():
+    return {
+        "college": _normalize_class_value(session.get("current_college", "")),
+        "department": _normalize_class_value(session.get("current_department", "")),
+        "grade": _normalize_class_value(session.get("current_grade", "")),
+        "section": _normalize_class_value(session.get("current_section", "")),
+    }
+
+
+def _student_matches_selected_class(student, selected_scope):
+    if not student or not selected_scope:
+        return False
+
+    if selected_scope.get("grade") and _normalize_class_value(student.grade_level) != selected_scope.get("grade"):
+        return False
+    if selected_scope.get("section") and _normalize_class_value(student.section) != selected_scope.get("section"):
+        return False
+    if selected_scope.get("college") and _normalize_class_value(getattr(student, "college", "")) != selected_scope.get("college"):
+        return False
+    if selected_scope.get("department") and _normalize_class_value(getattr(student, "department", "")) != selected_scope.get("department"):
+        return False
+
+    return True
+
+
+def _get_registered_face_ids():
+    """Read registered face IDs from the active face database in memory."""
+    with system_lock:
+        id_map = face_system.face_database.get('id_map', {})
+        return set(id_map.keys())
+
+
+def _get_teacher_students(teacher):
+    teacher_class_pairs = _get_teacher_class_pairs(teacher)
+    if not teacher_class_pairs:
+        return []
+
+    all_students = Student.query.all()
+    filtered = [s for s in all_students if _student_matches_teacher_classes(s, teacher_class_pairs)]
+    return filtered
+
+
+def _get_current_teacher_from_session():
+    if session.get("role") != "teacher":
+        return None
+    teacher_id = session.get("teacher_id")
+    if not teacher_id:
+        return None
+    return Teacher.query.filter_by(teacher_id=teacher_id).first()
+
+
+def _teacher_can_access_student(student):
+    """Return True when the logged-in teacher can access the given student."""
+    if session.get("role") != "teacher":
+        return True
+    teacher = _get_current_teacher_from_session()
+    if not teacher or not student:
+        return False
+    return _student_matches_teacher_classes(student, _get_teacher_class_pairs(teacher))
+
+
+def _get_teacher_allowed_student_ids(teacher):
+    """Return normalized student IDs a teacher is allowed to monitor."""
+    if not teacher:
+        return set()
+    students = _get_teacher_students(teacher)
+    return {
+        str(s.student_id).strip()
+        for s in students
+        if getattr(s, "student_id", None)
+    }
+
+
+def _apply_teacher_scope_to_recognition_results(results, allowed_student_ids):
+    """Mask recognized faces that are outside the teacher's assigned student scope."""
+    if allowed_student_ids is None:
+        return results, 0
+
+    scoped_results = []
+    masked_count = 0
+    for face in (results or []):
+        id_number = str(face.get("id_number") or "").strip()
+        is_recognized = face.get("name") != "Unknown" and id_number and id_number != "N/A"
+
+        if is_recognized and id_number not in allowed_student_ids:
+            masked = dict(face)
+            masked["name"] = "Unknown"
+            masked["id_number"] = "N/A"
+            masked["section"] = "Unknown"
+            masked["recognized"] = False
+            masked.pop("modal_info", None)
+            scoped_results.append(masked)
+            masked_count += 1
+            continue
+
+        scoped_results.append(face)
+
+    return scoped_results, masked_count
+
+
+def _build_teacher_scope_condition(teacher):
+    """Build an SQLAlchemy condition that limits Student rows to teacher classes."""
+    teacher_class_pairs = _get_teacher_class_pairs(teacher)
+    if not teacher_class_pairs:
+        return None
+
+    conditions = []
+    for scope in teacher_class_pairs:
+        parts = [
+            func.lower(func.trim(Student.grade_level)) == scope.get("grade"),
+            func.lower(func.trim(Student.section)) == scope.get("section"),
+        ]
+
+        if scope.get("college"):
+            parts.append(func.lower(func.trim(Student.college)) == scope.get("college"))
+        if scope.get("department"):
+            parts.append(func.lower(func.trim(Student.department)) == scope.get("department"))
+
+        conditions.append(and_(*parts))
+
+    return or_(*conditions) if conditions else None
+
+
 @app.route("/dashboard")
 def dashboard():
     # Only allow teachers
@@ -648,6 +889,10 @@ def dashboard():
     # Get current teacher
     current_teacher_id = session.get("teacher_id")
     teacher = Teacher.query.filter_by(teacher_id=current_teacher_id).first()
+    if not teacher:
+        return redirect(url_for("index"))
+
+    teacher_class_pairs = _get_teacher_class_pairs(teacher)
 
     # Get teacher's formula settings (defaults if not found)
     score_weight = teacher.score_weight if teacher else 0.7
@@ -668,8 +913,14 @@ def dashboard():
             student['flags'] = []
             student['status_info'] = {'overall_status': 'good'}
 
-    # Get all students
-    students = Student.query.all()
+    # Restrict analytics to this teacher's assigned college/department/grade/section scopes.
+    raw_student = [
+        s for s in raw_student
+        if _analytics_row_matches_teacher_classes(s, teacher_class_pairs)
+    ]
+
+    # Get students assigned to the current teacher.
+    students = _get_teacher_students(teacher)
     today = datetime.now().date()
 
     # Attach today's attendance status to each student
@@ -708,6 +959,9 @@ def send_student_report():
         
         if not student:
             return jsonify({"success": False, "message": "Student not found"}), 404
+
+        if not _teacher_can_access_student(student):
+            return jsonify({"success": False, "message": "Access denied for this student"}), 403
         
         # Get student analytics
         teacher = Teacher.query.filter_by(teacher_id=session.get("teacher_id")).first()
@@ -991,7 +1245,9 @@ Thank you for your patience."""
                         <h2>Student Information</h2>
                         <p><strong>Name:</strong> {student.name}</p>
                         <p><strong>Student ID:</strong> {student.student_id}</p>
-                        <p><strong>Grade:</strong> {student.grade_level}</p>
+                        <p><strong>College:</strong> {getattr(student, 'college', 'College of Engineering')}</p>
+                        <p><strong>Department / Course:</strong> {getattr(student, 'department', 'Computer Engineering')}</p>
+                        <p><strong>Grade Level:</strong> {student.grade_level}</p>
                         <p><strong>Section:</strong> {student.section}</p>
                     </div>
                     
@@ -1155,6 +1411,8 @@ def mark_attendance(student_id, student_name):
 @app.route("/set-current-class", methods=["POST"])
 def set_current_class():
     data = request.get_json()
+    session["current_college"] = data.get("college", "")
+    session["current_department"] = data.get("department", "")
     session["current_grade"] = data.get("grade", "")
     session["current_section"] = data.get("section", "")
     session["current_subject"] = data.get("subject", "")
@@ -1164,6 +1422,8 @@ def set_current_class():
 @app.route("/get-current-class")
 def get_current_class():
     return jsonify({
+        "college": session.get("current_college", ""),
+        "department": session.get("current_department", ""),
         "grade": session.get("current_grade", ""),
         "section": session.get("current_section", ""),
         "subject": session.get("current_subject", ""),
@@ -1172,7 +1432,11 @@ def get_current_class():
 
 @app.route("/face_recognize")
 def face_recognize():
-    students = Student.query.all()
+    teacher = _get_current_teacher_from_session()
+    if teacher:
+        students = _get_teacher_students(teacher)
+    else:
+        students = Student.query.all()
     return render_template("face_recognize.html", students=students)
 
 
@@ -1204,7 +1468,26 @@ def get_quick_stats():
         section = request.args.get("section")
         subject = request.args.get("subject")
 
+        teacher = _get_current_teacher_from_session()
+        teacher_scope = _build_teacher_scope_condition(teacher) if teacher else None
+
+        if teacher and teacher_scope is None:
+            return jsonify({
+                "active_students": 0,
+                "active_students_change": 0,
+                "average_engagement": 0,
+                "average_engagement_change": 0,
+                "needs_assistance": 0,
+                "needs_assistance_change": 0,
+                "present": 0,
+                "total": 0,
+                "attendance_percent": 0
+            })
+
         students_query = db.session.query(Student)
+
+        if teacher_scope is not None:
+            students_query = students_query.filter(teacher_scope)
 
         if grade:
             students_query = students_query.filter(Student.grade_level == grade)
@@ -1306,6 +1589,111 @@ def get_quick_stats():
         print("❌ Error generating quick stats:", e)
         return jsonify({"error": str(e)}), 500
 
+
+DEFAULT_RECITATION_FORMULA = "raw_average"
+DEFAULT_ATTENDANCE_FORMULA = "(present_count + 0.5 * late_count) / max(total_days, 1) * 100"
+
+
+def _get_or_create_teacher_formula_settings(teacher):
+    if not teacher:
+        return None
+
+    settings = TeacherFormulaSettings.query.filter_by(teacher_id=teacher.teacher_id).first()
+    if settings:
+        return settings
+
+    system_formula = SystemFormulaSettings.query.first()
+    default_recitation = system_formula.recitation_formula if system_formula else DEFAULT_RECITATION_FORMULA
+    default_attendance = system_formula.attendance_formula if system_formula else DEFAULT_ATTENDANCE_FORMULA
+
+    settings = TeacherFormulaSettings(
+        teacher_id=teacher.teacher_id,
+        recitation_formula=default_recitation,
+        attendance_formula=default_attendance,
+    )
+    db.session.add(settings)
+    db.session.commit()
+    return settings
+
+
+def _safe_formula_eval(node, variables):
+    if isinstance(node, ast.Expression):
+        return _safe_formula_eval(node.body, variables)
+
+    if isinstance(node, ast.Constant):
+        if isinstance(node.value, (int, float)):
+            return float(node.value)
+        raise ValueError("Only numeric constants are allowed")
+
+    if isinstance(node, ast.Name):
+        if node.id in variables:
+            return float(variables[node.id])
+        raise ValueError(f"Unknown variable: {node.id}")
+
+    if isinstance(node, ast.BinOp):
+        left = _safe_formula_eval(node.left, variables)
+        right = _safe_formula_eval(node.right, variables)
+
+        if isinstance(node.op, ast.Add):
+            return left + right
+        if isinstance(node.op, ast.Sub):
+            return left - right
+        if isinstance(node.op, ast.Mult):
+            return left * right
+        if isinstance(node.op, ast.Div):
+            return left / right
+        if isinstance(node.op, ast.Mod):
+            return left % right
+        raise ValueError("Unsupported operation")
+
+    if isinstance(node, ast.UnaryOp):
+        operand = _safe_formula_eval(node.operand, variables)
+        if isinstance(node.op, ast.UAdd):
+            return +operand
+        if isinstance(node.op, ast.USub):
+            return -operand
+        raise ValueError("Unsupported unary operation")
+
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+        func_name = node.func.id
+        args = [_safe_formula_eval(arg, variables) for arg in node.args]
+
+        if func_name == "min":
+            return min(args)
+        if func_name == "max":
+            return max(args)
+        if func_name == "round":
+            if len(args) == 1:
+                return round(args[0])
+            if len(args) == 2:
+                return round(args[0], int(args[1]))
+            raise ValueError("round() supports 1 or 2 arguments")
+        if func_name == "abs":
+            if len(args) != 1:
+                raise ValueError("abs() expects 1 argument")
+            return abs(args[0])
+
+    raise ValueError("Unsupported expression")
+
+
+def _evaluate_teacher_formula(expression, variables, fallback=0.0):
+    if not expression or not str(expression).strip():
+        return float(fallback)
+
+    parsed = ast.parse(str(expression).strip(), mode="eval")
+    result = _safe_formula_eval(parsed, variables)
+    if not isinstance(result, (int, float)):
+        return float(fallback)
+    return float(result)
+
+
+def _clamp_grade(value):
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return round(max(0.0, min(100.0, numeric)), 2)
+
 @app.route("/top-students-data")
 def top_students_data():
     try:
@@ -1313,39 +1701,107 @@ def top_students_data():
         grade = request.args.get('grade', '')
         section = request.args.get('section', '')
         subject = request.args.get('subject', '')
+
+        teacher = _get_current_teacher_from_session()
+        teacher_class_pairs = _get_teacher_class_pairs(teacher) if teacher else None
+
+        if teacher and not teacher_class_pairs:
+            return jsonify([])
+
+        if teacher and grade and section:
+            requested_pair = (_normalize_class_value(grade), _normalize_class_value(section))
+            allowed_pairs = {
+                (
+                    _normalize_class_value(scope.get("grade")),
+                    _normalize_class_value(scope.get("section")),
+                )
+                for scope in teacher_class_pairs
+            }
+            if requested_pair not in allowed_pairs:
+                return jsonify([])
         
-        # Get teacher's formula settings
-        teacher_id = session.get('teacher_id')
-        teacher = Teacher.query.filter_by(teacher_id=teacher_id).first() if teacher_id else None
-        score_weight = teacher.score_weight if teacher else 0.7
-        attendance_weight = teacher.attendance_weight if teacher else 0.3
-        
-        # Fetch analytics with filters and custom weights
-        analytics = get_student_analytics(grade=grade, section=section, subject=subject, 
-                                         score_weight=score_weight, attendance_weight=attendance_weight)
+        # Fetch analytics with current filters
+        analytics = get_student_analytics(grade=grade, section=section, subject=subject)
+
+        if teacher_class_pairs is not None:
+            allowed_pairs = {
+                (
+                    _normalize_class_value(scope.get("grade")),
+                    _normalize_class_value(scope.get("section")),
+                )
+                for scope in teacher_class_pairs
+            }
+            analytics = [
+                s for s in analytics
+                if (
+                    _normalize_class_value(s.get("grade_level")),
+                    _normalize_class_value(s.get("section"))
+                ) in allowed_pairs
+            ]
+
         if not analytics:
             return jsonify([])
 
-        # Calculate performance score using teacher's custom weights
-        for s in analytics:
-            score = s.get("average_score") or 0
-            attendance = s.get("attendance") or 0
-            
-            # If we have both scores and attendance, use weighted average
-            if score > 0 and attendance > 0:
-                s["performance"] = round((score * score_weight) + (attendance * attendance_weight), 2)
-            # If only scores are available
-            elif score > 0:
-                s["performance"] = score
-            # If only attendance is available
-            elif attendance > 0:
-                s["performance"] = attendance
-            else:
-                s["performance"] = 0
+        formula_settings = _get_or_create_teacher_formula_settings(teacher)
+        recitation_formula = (
+            formula_settings.recitation_formula
+            if formula_settings
+            else DEFAULT_RECITATION_FORMULA
+        )
+        attendance_formula = (
+            formula_settings.attendance_formula
+            if formula_settings
+            else DEFAULT_ATTENDANCE_FORMULA
+        )
 
-        # Get top 3 students
+        # Keep recitation and attendance grades separate for reports.
+        for s in analytics:
+            raw_subject_scores = s.get("raw_subject_scores") or {}
+            raw_values = [float(v) for v in raw_subject_scores.values() if isinstance(v, (int, float))]
+            raw_average = round(sum(raw_values) / len(raw_values), 2) if raw_values else 0
+
+            subject_totals = s.get("subject_totals") or {}
+            total_points = sum(float(v) for v in subject_totals.values() if isinstance(v, (int, float)))
+            s["total_points"] = round(total_points, 2)
+
+            subject_counts = s.get("subject_counts") or {}
+            score_entries = sum(int(v) for v in subject_counts.values() if isinstance(v, (int, float)))
+
+            present_count = int(s.get("present_count") or 0)
+            late_count = int(s.get("late_count") or 0)
+            absent_count = int(s.get("absent_count") or 0)
+            total_days = present_count + late_count + absent_count
+            attendance_rate = float(s.get("attendance") or 0)
+
+            recitation_vars = {
+                "raw_average": raw_average,
+                "total_points": total_points,
+                "score_entries": score_entries,
+                "subject_count": len(raw_values),
+            }
+            attendance_vars = {
+                "attendance_rate": attendance_rate,
+                "present_count": present_count,
+                "late_count": late_count,
+                "absent_count": absent_count,
+                "total_days": total_days,
+            }
+
+            s["recitation_grade"] = _clamp_grade(
+                _evaluate_teacher_formula(recitation_formula, recitation_vars, fallback=raw_average)
+            )
+            s["attendance_grade"] = _clamp_grade(
+                _evaluate_teacher_formula(attendance_formula, attendance_vars, fallback=attendance_rate)
+            )
+
+        # Get top 3 students by summed score points only.
         top_students = sorted(
-            analytics, key=lambda x: x.get("performance", 0), reverse=True
+            analytics,
+            key=lambda x: (
+                -float(x.get("total_points", 0) or 0),
+                str(x.get("last_name", "")).lower(),
+                str(x.get("first_name", "")).lower(),
+            )
         )[:3]
 
         response = []
@@ -1368,8 +1824,13 @@ def top_students_data():
                 "name": name,
                 "attendance": round(s.get("attendance", 0), 2),
                 "average_score": round(s.get("average_score", 0), 2),
-                "performance": s["performance"],
+                "recitation_grade": s.get("recitation_grade", 0),
+                "attendance_grade": s.get("attendance_grade", 0),
+                "performance": s.get("recitation_grade", 0),
+                "total_points": s.get("total_points", 0),
                 "photo": photo_path,
+                "college": s.get("college", "College of Engineering"),
+                "department": s.get("department", "Computer Engineering"),
                 "grade": s.get("grade_level", ""),
                 "section": s.get("section", ""),
                 "subject": subject if subject else "Overall",
@@ -1403,6 +1864,12 @@ def save_points():
     try:
         data = request.get_json()
 
+        student = Student.query.filter_by(student_id=data.get("student_id")).first()
+        if not student:
+            return jsonify({"success": False, "message": "Student not found"}), 404
+        if not _teacher_can_access_student(student):
+            return jsonify({"success": False, "message": "Unauthorized student access"}), 403
+
         raw_date = data.get("date")
         if raw_date.endswith("Z"):
             raw_date = raw_date.replace("Z", "+00:00")
@@ -1424,19 +1891,127 @@ def save_points():
         print("❌ Error in /save-points:", str(e))
         return jsonify({"success": False, "message": str(e)}), 400
 
-from sqlalchemy import case
-from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy import or_
+
+@app.route('/api/live-recitation-points', methods=['GET'])
+def live_recitation_points():
+    """Return accumulated recitation points per student for live monitoring."""
+    try:
+        section = (request.args.get('section') or '').strip()
+        subject = (request.args.get('subject') or '').strip()
+        date_param = (request.args.get('date') or '').strip()
+
+        target_date = date.today()
+        if date_param:
+            try:
+                target_date = datetime.strptime(date_param, '%Y-%m-%d').date()
+            except ValueError:
+                return jsonify({'success': False, 'message': 'Invalid date format. Use YYYY-MM-DD.'}), 400
+
+        query = (
+            db.session.query(
+                Student.student_id.label('student_id'),
+                Student.first_name.label('first_name'),
+                Student.middle_initial.label('middle_initial'),
+                Student.last_name.label('last_name'),
+                Student.section.label('section'),
+                func.sum(Score.points).label('total_points'),
+                func.max(Score.date).label('last_awarded_at')
+            )
+            .join(Student, Student.student_id == Score.student_id)
+            .filter(func.date(Score.date) == target_date)
+        )
+
+        if subject:
+            query = query.filter(Score.subject == subject)
+
+        if section and section.lower() != 'all':
+            query = query.filter(Student.section == section)
+
+        teacher = _get_current_teacher_from_session()
+        teacher_scope = _build_teacher_scope_condition(teacher) if teacher else None
+        if teacher and teacher_scope is None:
+            return jsonify({'success': True, 'rows': [], 'total_students': 0, 'date': str(target_date)})
+        if teacher_scope is not None:
+            query = query.filter(teacher_scope)
+
+        rows = (
+            query
+            .group_by(
+                Student.student_id,
+                Student.first_name,
+                Student.middle_initial,
+                Student.last_name,
+                Student.section
+            )
+            .order_by(func.sum(Score.points).desc(), Student.last_name.asc(), Student.first_name.asc())
+            .all()
+        )
+
+        response_rows = []
+        for row in rows:
+            middle = f" {row.middle_initial}." if row.middle_initial else ''
+            response_rows.append({
+                'student_id': row.student_id,
+                'name': f"{row.first_name}{middle} {row.last_name}".strip(),
+                'section': row.section,
+                'total_points': int(row.total_points or 0),
+                'last_awarded_at': row.last_awarded_at.isoformat() if row.last_awarded_at else None,
+            })
+
+        return jsonify({
+            'success': True,
+            'rows': response_rows,
+            'total_students': len(response_rows),
+            'date': str(target_date),
+            'section': section,
+            'subject': subject,
+        })
+
+    except Exception as e:
+        return jsonify({'success': False, 'message': str(e)}), 500
 
 @app.route("/chart-data")
 def get_chart_data():
+    college = request.args.get("college", "").strip()
+    department = request.args.get("department", "").strip()
+    grade = request.args.get("grade", "").strip()
     section = request.args.get("section", "").strip()
     sdate = request.args.get("sdate", "").strip()
     edate = request.args.get("edate", "").strip()
+    filter_by_college = college and college.lower() != "all"
+    filter_by_department = department and department.lower() != "all"
+    filter_by_grade = grade and grade.lower() != "all"
     filter_by_section = section and section.lower() != "all"
 
+    teacher = _get_current_teacher_from_session()
+    teacher_scope = _build_teacher_scope_condition(teacher) if teacher else None
+
+    def empty_chart_payload():
+        return {
+            "attendance": {"labels": [], "values": []},
+            "scores": {"labels": [], "values": []},
+            "average": {"labels": [], "values": []},
+            "metric": {"labels": [], "values": []},
+            "correlation": {"labels": [], "values": []},
+            "attendance_trend": {"labels": [], "values": []},
+            "summary": {"total_students": 0, "total_present": 0},
+        }
+
+    if teacher and teacher_scope is None:
+        return jsonify(empty_chart_payload())
+
     def safe_filter(query, model):
-        return query.filter(Student.section == section) if filter_by_section else query
+        if teacher_scope is not None:
+            query = query.filter(teacher_scope)
+        if filter_by_college:
+            query = query.filter(Student.college == college)
+        if filter_by_department:
+            query = query.filter(Student.department == department)
+        if filter_by_grade:
+            query = query.filter(Student.grade_level == grade)
+        if filter_by_section:
+            query = query.filter(Student.section == section)
+        return query
     
     def date_filter(query, date_column):
         """Apply date filtering if sdate and edate are provided"""
@@ -1564,17 +2139,25 @@ def get_chart_data():
         attendance_trend_values = [a.present_count or 0 for a in attendance_trend_data]
 
         total_students_query = db.session.query(func.count(Student.id))
-        total_present_query = db.session.query(func.count(Attendance.id)).filter(Attendance.status == "Present")
+        total_present_query = (
+            db.session.query(func.count(Attendance.id))
+            .join(Student, Student.id == Attendance.student_id)
+            .filter(Attendance.status == "Present")
+        )
+
+        if teacher_scope is not None:
+            total_students_query = total_students_query.filter(teacher_scope)
+            total_present_query = total_present_query.filter(teacher_scope)
 
         if filter_by_section:
             total_students_query = total_students_query.filter(Student.section == section)
+            total_present_query = total_present_query.filter(Student.section == section)
         
         # Apply date filtering to total_present_query
         if sdate:
             total_present_query = total_present_query.filter(Attendance.date >= sdate)
         if edate:
             total_present_query = total_present_query.filter(Attendance.date <= edate)
-            total_present_query = total_present_query.join(Student).filter(Student.section == section)
 
         total_students = total_students_query.scalar() or 0
         total_present = total_present_query.scalar() or 0
@@ -1735,6 +2318,9 @@ def generate_student_insight():
 def get_student(student_id):
     student = Student.query.filter_by(student_id=student_id).first()
     today = datetime.now().date()
+
+    if student and not _teacher_can_access_student(student):
+        return jsonify({"success": False, "message": "Access denied"}), 403
     
     if student:
         # Check today's attendance
@@ -1749,8 +2335,13 @@ def get_student(student_id):
     
     return jsonify({"success": False})
 
-# Initialize face system
-face_system = face_system.FaceRecognitionSystem()
+# Initialize face system in tracking-first mode:
+# quick bbox tracking for all faces, recognition only for new/unknown crops.
+face_system = face_system.FaceRecognitionSystem(
+    fast_mode=True,
+    detection_interval=3,
+    detection_resize=960
+)
 
 # Lock for thread safety
 system_lock = threading.Lock()
@@ -1780,9 +2371,123 @@ def get_all_sections_with_defaults():
     return sorted(list(all_sections))
 
 
+@app.route('/api/teacher/pending-face-enrollments', methods=['GET'])
+def get_teacher_pending_face_enrollments():
+    """Students assigned to the logged-in teacher that still need face enrollment."""
+    try:
+        if session.get("role") != "teacher":
+            return jsonify({"success": False, "message": "Unauthorized"}), 401
+
+        teacher_id = session.get("teacher_id")
+        teacher = Teacher.query.filter_by(teacher_id=teacher_id).first()
+        if not teacher:
+            return jsonify({"success": False, "message": "Teacher not found"}), 404
+
+        students = _get_teacher_students(teacher)
+        selected_scope = _get_selected_teacher_class_from_session()
+        registered_ids = _get_registered_face_ids()
+
+        pending_students = []
+        for student in students:
+            if _normalize_class_value(selected_scope.get("section")) and not _student_matches_selected_class(student, selected_scope):
+                continue
+
+            if student.student_id in registered_ids:
+                continue
+
+            pending_students.append({
+                "id": student.id,
+                "student_id": student.student_id,
+                "name": student.name,
+                "college": getattr(student, "college", "College of Engineering"),
+                "department": getattr(student, "department", "Computer Engineering"),
+                "grade_level": student.grade_level,
+                "section": student.section,
+                "strand": student.section,
+                "image_url": f"/static/uploads/{student.image}" if student.image else "",
+            })
+
+        pending_students.sort(key=lambda s: (s["grade_level"], s["section"], s["name"]))
+
+        return jsonify({
+            "success": True,
+            "count": len(pending_students),
+            "students": pending_students
+        })
+    except Exception as e:
+        return jsonify({"success": False, "message": str(e), "students": []}), 500
+
+
+@app.route('/teacher/enroll-face/<student_id>', methods=['GET'])
+def teacher_enroll_face(student_id):
+    """Entry point for teacher-controlled face enrollment with class-level restriction."""
+    if session.get("role") != "teacher":
+        return redirect(url_for("index"))
+
+    teacher = Teacher.query.filter_by(teacher_id=session.get("teacher_id")).first()
+    if not teacher:
+        flash("Teacher account not found.", "error")
+        return redirect(url_for("index"))
+
+    student = Student.query.filter_by(student_id=student_id).first()
+    if not student:
+        flash("Student not found.", "error")
+        return redirect(url_for("dashboard"))
+
+    teacher_class_pairs = _get_teacher_class_pairs(teacher)
+    if not _student_matches_teacher_classes(student, teacher_class_pairs):
+        flash("You are not allowed to enroll face data for this student.", "error")
+        return redirect(url_for("dashboard"))
+
+    if student.student_id in _get_registered_face_ids():
+        flash("This student already has a registered face.", "info")
+        return redirect(url_for("dashboard"))
+
+    session['teacher_enrollment_target'] = {
+        'student_id': student.student_id,
+        'name': student.name,
+        'section': student.section,
+        'grade_level': student.grade_level,
+        'teacher_id': teacher.teacher_id
+    }
+
+    return redirect(url_for('register_page', teacher_mode=1))
+
+
 @app.route('/register')
 def register_page():
-    return render_template('face_register.html')
+    prefill_name = request.args.get('name', '')
+    prefill_student_id = request.args.get('student_id', '')
+    prefill_section = request.args.get('section', '')
+    lock_enrollment_target = False
+
+    teacher_mode = request.args.get('teacher_mode') == '1'
+    if session.get("role") == "teacher" and not teacher_mode:
+        flash("Please start face enrollment from your pending student list.", "error")
+        return redirect(url_for('dashboard'))
+
+    if teacher_mode and session.get("role") == "teacher":
+        target = session.get('teacher_enrollment_target')
+        if not target:
+            flash("Please choose a student from your pending enrollment list.", "error")
+            return redirect(url_for('dashboard'))
+
+        if target.get('teacher_id') != session.get('teacher_id'):
+            flash("Enrollment session mismatch. Please try again.", "error")
+            return redirect(url_for('dashboard'))
+
+        prefill_name = target.get('name', '')
+        prefill_student_id = target.get('student_id', '')
+        prefill_section = target.get('section', '')
+        lock_enrollment_target = True
+
+    return render_template(
+        'face_register.html',
+        prefill_name=prefill_name,
+        prefill_student_id=prefill_student_id,
+        prefill_section=prefill_section,
+        lock_enrollment_target=lock_enrollment_target
+    )
 
 @app.route('/recognize')
 def recognize_page():
@@ -1802,12 +2507,16 @@ def get_teacher_settings():
         teacher = Teacher.query.filter_by(teacher_id=teacher_id).first()
         if not teacher:
             return jsonify({'success': False, 'message': 'Teacher not found'}), 404
+
+        formula_settings = _get_or_create_teacher_formula_settings(teacher)
         
         return jsonify({
             'success': True,
             'settings': {
                 'score_weight': teacher.score_weight,
-                'attendance_weight': teacher.attendance_weight
+                'attendance_weight': teacher.attendance_weight,
+                'recitation_formula': formula_settings.recitation_formula if formula_settings else DEFAULT_RECITATION_FORMULA,
+                'attendance_formula': formula_settings.attendance_formula if formula_settings else DEFAULT_ATTENDANCE_FORMULA,
             }
         })
     except Exception as e:
@@ -1825,28 +2534,39 @@ def update_teacher_settings():
         if not teacher:
             return jsonify({'success': False, 'message': 'Teacher not found'}), 404
         
-        data = request.get_json()
-        score_weight = float(data.get('score_weight', 0.7))
-        attendance_weight = float(data.get('attendance_weight', 0.3))
-        
-        # Validate weights sum to 1.0 (100%)
-        total = score_weight + attendance_weight
-        if abs(total - 1.0) > 0.01:  # Allow small floating point errors
-            return jsonify({
-                'success': False, 
-                'message': f'Weights must sum to 100% (currently {total*100:.1f}%)'
-            }), 400
-        
-        # Validate weights are positive
-        if score_weight < 0 or attendance_weight < 0:
-            return jsonify({
-                'success': False, 
-                'message': 'Weights must be positive'
-            }), 400
-        
-        # Update settings
-        teacher.score_weight = score_weight
-        teacher.attendance_weight = attendance_weight
+        data = request.get_json() or {}
+        formula_settings = _get_or_create_teacher_formula_settings(teacher)
+
+        recitation_formula = str(
+            data.get('recitation_formula', formula_settings.recitation_formula if formula_settings else DEFAULT_RECITATION_FORMULA)
+        ).strip()
+        attendance_formula = str(
+            data.get('attendance_formula', formula_settings.attendance_formula if formula_settings else DEFAULT_ATTENDANCE_FORMULA)
+        ).strip()
+
+        if not recitation_formula or not attendance_formula:
+            return jsonify({'success': False, 'message': 'Both formulas are required'}), 400
+
+        recitation_probe = {'raw_average': 85, 'total_points': 340, 'score_entries': 4, 'subject_count': 4}
+        attendance_probe = {'attendance_rate': 90, 'present_count': 18, 'late_count': 2, 'absent_count': 1, 'total_days': 21}
+
+        try:
+            _evaluate_teacher_formula(recitation_formula, recitation_probe, fallback=85)
+            _evaluate_teacher_formula(attendance_formula, attendance_probe, fallback=90)
+        except Exception as ex:
+            return jsonify({'success': False, 'message': f'Invalid formula: {str(ex)}'}), 400
+
+        formula_settings.recitation_formula = recitation_formula
+        formula_settings.attendance_formula = attendance_formula
+
+        if 'score_weight' in data and 'attendance_weight' in data:
+            score_weight = float(data.get('score_weight', teacher.score_weight))
+            attendance_weight = float(data.get('attendance_weight', teacher.attendance_weight))
+            if score_weight < 0 or attendance_weight < 0:
+                return jsonify({'success': False, 'message': 'Weights must be positive'}), 400
+            teacher.score_weight = score_weight
+            teacher.attendance_weight = attendance_weight
+
         db.session.commit()
         
         return jsonify({
@@ -1854,11 +2574,13 @@ def update_teacher_settings():
             'message': 'Settings updated successfully',
             'settings': {
                 'score_weight': teacher.score_weight,
-                'attendance_weight': teacher.attendance_weight
+                'attendance_weight': teacher.attendance_weight,
+                'recitation_formula': formula_settings.recitation_formula,
+                'attendance_formula': formula_settings.attendance_formula,
             }
         })
     except ValueError:
-        return jsonify({'success': False, 'message': 'Invalid weight values'}), 400
+        return jsonify({'success': False, 'message': 'Invalid values'}), 400
     except Exception as e:
         db.session.rollback()
         return jsonify({'success': False, 'message': str(e)}), 500
@@ -1866,6 +2588,29 @@ def update_teacher_settings():
 @app.route('/api/sections', methods=['GET'])
 def get_sections():
     """Get all available sections."""
+    teacher_target = session.get('teacher_enrollment_target')
+    if session.get('role') == 'teacher' and not teacher_target:
+        return jsonify({'sections': []})
+
+    if session.get('role') == 'teacher' and teacher_target:
+        target_section = teacher_target.get('section', '').strip()
+        person_count = 0
+
+        with system_lock:
+            for section in face_system.get_all_sections():
+                if section.get('name') == target_section:
+                    person_count = section.get('person_count', 0)
+                    break
+
+        if target_section:
+            return jsonify({
+                'sections': [{
+                    'name': target_section,
+                    'person_count': person_count,
+                    'total_samples': 0
+                }]
+            })
+
     with system_lock:
         sections = face_system.get_all_sections()
     
@@ -1903,7 +2648,36 @@ def start_registration():
     person_name = data.get('name', '').strip()
     id_number = data.get('id_number', '').strip()
     section_name = data.get('section', '').strip()
-    samples_per_angle = data.get('samples_per_angle', 5)
+    try:
+        samples_per_angle = int(data.get('samples_per_angle', 15))
+    except (TypeError, ValueError):
+        return jsonify({'success': False, 'message': 'Samples per angle must be a valid number'}), 400
+
+    if samples_per_angle < 8 or samples_per_angle > 40:
+        return jsonify({'success': False, 'message': 'Samples per angle must be between 8 and 40'}), 400
+
+    teacher_target = session.get('teacher_enrollment_target')
+    if session.get('role') == 'teacher' and not teacher_target:
+        return jsonify({'success': False, 'message': 'Start enrollment from your pending student list.'}), 403
+
+    if session.get('role') == 'teacher' and teacher_target:
+        expected_name = str(teacher_target.get('name', '')).strip()
+        expected_id = str(teacher_target.get('student_id', '')).strip()
+        expected_section = str(teacher_target.get('section', '')).strip()
+
+        if id_number != expected_id:
+            return jsonify({'success': False, 'message': 'You can only enroll the selected student ID from your class.'}), 403
+        if section_name != expected_section:
+            return jsonify({'success': False, 'message': 'Section does not match the selected student.'}), 403
+        if _normalize_class_value(person_name) != _normalize_class_value(expected_name):
+            return jsonify({'success': False, 'message': 'Name does not match the selected student.'}), 403
+
+        teacher = Teacher.query.filter_by(teacher_id=session.get('teacher_id')).first()
+        student = Student.query.filter_by(student_id=expected_id).first()
+        if not teacher or not student:
+            return jsonify({'success': False, 'message': 'Teacher or student record not found.'}), 404
+        if not _student_matches_teacher_classes(student, _get_teacher_class_pairs(teacher)):
+            return jsonify({'success': False, 'message': 'You are not allowed to enroll this student.'}), 403
     
     if not person_name:
         return jsonify({'success': False, 'message': 'Name is required'})
@@ -1936,6 +2710,15 @@ def check_id_availability():
     
     if not id_number:
         return jsonify({'available': False, 'message': 'ID number is required'})
+
+    teacher_target = session.get('teacher_enrollment_target')
+    if session.get('role') == 'teacher' and not teacher_target:
+        return jsonify({'available': False, 'message': 'Start enrollment from your pending student list.'})
+
+    if session.get('role') == 'teacher' and teacher_target:
+        expected_id = str(teacher_target.get('student_id', '')).strip()
+        if id_number != expected_id:
+            return jsonify({'available': False, 'message': f'Use the assigned student ID: {expected_id}'})
     
     with system_lock:
         result = face_system.check_id_availability(id_number)
@@ -1944,27 +2727,38 @@ def check_id_availability():
 
 @app.route('/api/process_registration_frame', methods=['POST'])
 def process_registration_frame():
-    if 'registration_session' not in session:
-        return jsonify({'success': False, 'message': 'No active registration session'})
-    
-    session_id = session['registration_session']
-    
-    # Get image from request
-    if 'image' not in request.json:
-        return jsonify({'success': False, 'message': 'No image provided'})
-    
-    # Decode base64 image
-    image_data = request.json['image'].split(',')[1]
-    nparr = np.frombuffer(base64.b64decode(image_data), np.uint8)
-    frame = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
-    
-    if frame is None:
-        return jsonify({'success': False, 'message': 'Failed to decode image'})
-    
-    with system_lock:
-        result = face_system.process_registration_frame(session_id, frame)
-    
-    return jsonify(result)
+    try:
+        if 'registration_session' not in session:
+            return jsonify({'success': False, 'message': 'No active registration session'})
+
+        session_id = session['registration_session']
+        payload = request.get_json(silent=True) or {}
+
+        # Get image from request
+        image_uri = payload.get('image')
+        if not image_uri or not isinstance(image_uri, str):
+            return jsonify({'success': False, 'message': 'No image provided'})
+
+        if ',' not in image_uri:
+            return jsonify({'success': False, 'message': 'Invalid image payload format'})
+
+        # Decode base64 image
+        image_data = image_uri.split(',', 1)[1]
+        nparr = np.frombuffer(base64.b64decode(image_data), np.uint8)
+        frame = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+
+        if frame is None:
+            return jsonify({'success': False, 'message': 'Failed to decode image'})
+
+        with system_lock:
+            result = face_system.process_registration_frame(session_id, frame)
+
+        return jsonify(result)
+    except Exception as e:
+        import traceback
+        print(f"Error in process_registration_frame: {str(e)}")
+        print(traceback.format_exc())
+        return jsonify({'success': False, 'message': f'Backend error while processing frame: {str(e)}'}), 500
 
 @app.route('/api/next_registration_angle', methods=['POST'])
 def next_registration_angle():
@@ -1980,22 +2774,29 @@ def next_registration_angle():
 
 @app.route('/api/finish_registration', methods=['POST'])
 def finish_registration():
-    if 'registration_session' not in session:
-        return jsonify({'success': False, 'message': 'No active registration session'})
-    
-    session_id = session['registration_session']
-    
-    with system_lock:
-        result = face_system.finish_registration(session_id)
-    
-    if result['success']:
-        # Clear session
-        session.pop('registration_session', None)
-        session.pop('person_name', None)
-        session.pop('id_number', None)
-        session.pop('section_name', None)
-    
-    return jsonify(result)
+    try:
+        if 'registration_session' not in session:
+            return jsonify({'success': False, 'message': 'No active registration session'})
+
+        session_id = session['registration_session']
+
+        with system_lock:
+            result = face_system.finish_registration(session_id)
+
+        if result.get('success'):
+            # Clear session
+            session.pop('registration_session', None)
+            session.pop('person_name', None)
+            session.pop('id_number', None)
+            session.pop('section_name', None)
+            session.pop('teacher_enrollment_target', None)
+
+        return jsonify(result)
+    except Exception as e:
+        import traceback
+        print(f"Error in finish_registration: {str(e)}")
+        print(traceback.format_exc())
+        return jsonify({'success': False, 'message': f'Backend error while finishing registration: {str(e)}'}), 500
 
 @app.route('/api/cancel_registration', methods=['POST'])
 def cancel_registration():
@@ -2023,14 +2824,49 @@ def recognize_face():
     
     # Get section from request
     section_name = request.json.get('section', None)
+
+    teacher_allowed_ids = None
+    teacher_scope_debug = None
+    if session.get("role") == "teacher":
+        teacher = _get_current_teacher_from_session()
+        if not teacher:
+            return jsonify({'success': False, 'message': 'Teacher session is invalid'}), 403
+
+        teacher_class_pairs = _get_teacher_class_pairs(teacher)
+        if not teacher_class_pairs:
+            return jsonify({'success': True, 'faces': [], 'optimization_stats': {}, 'modal_info': None, 'hand_landmarks': [], 'session_id': None})
+
+        teacher_allowed_ids = _get_teacher_allowed_student_ids(teacher)
+        teacher_scope_debug = {
+            'scope_enforced': True,
+            'allowed_students_count': len(teacher_allowed_ids),
+            'masked_out_of_scope': 0,
+        }
+        allowed_sections = {scope.get("section") for scope in teacher_class_pairs if scope.get("section")}
+        requested_section_key = _normalize_class_value(section_name)
+        selected_scope = _get_selected_teacher_class_from_session()
+        selected_section_key = selected_scope.get("section")
+
+        if requested_section_key and requested_section_key in allowed_sections:
+            section_name = requested_section_key
+        elif selected_section_key and selected_section_key in allowed_sections:
+            section_name = selected_section_key
+        elif len(allowed_sections) == 1:
+            section_name = next(iter(allowed_sections))
+        else:
+            section_name = None
+
+    # Get optional camera identifier
+    camera_id = request.json.get('camera', None)
     
     # Get hand detection setting from request (default to True)
     enable_hand_detection = request.json.get('enable_hand_detection', True)
+    ai_input_max_side = request.json.get('ai_input_max_side', 960)
     
     # Get session ID or generate one
     session_id = request.json.get('session_id')
     if not session_id:
-        # Generate a session ID for tracking
+        # Generate a base session ID for tracking
         session_id = str(uuid.uuid4())
     
     # Decode base64 image
@@ -2041,28 +2877,74 @@ def recognize_face():
     if frame is None:
         return jsonify({'success': False, 'message': 'Failed to decode image'})
     
+    # Namespace session per camera so tracking is independent per device
+    if camera_id:
+        if not session_id:
+            session_id = f"{uuid.uuid4()}_{camera_id}"
+        else:
+            if not session_id.endswith(f"_{camera_id}"):
+                session_id = f"{session_id}_{camera_id}"
+
     with system_lock:
-        results, optimization_stats = face_system.recognize_faces_with_tracking(frame, section_name, session_id)
-        
-        # Get hand landmarks if hand detection is enabled
+        if section_name:
+            section_lookup = {
+                _normalize_class_value(sec): sec
+                for sec in face_system.face_database.get('section_list', [])
+            }
+            section_name = section_lookup.get(_normalize_class_value(section_name), section_name)
+
+        camera_slot = 'camera2' if camera_id == 'B' else 'camera1'
+        results, optimization_stats, modal_info = face_system.recognize_faces_with_tracking(
+            frame,
+            section_name,
+            session_id,
+            camera_slot=camera_slot,
+            modal_session_id=session_id,
+            frame_ts=time.time(),
+            ai_input_max_side=ai_input_max_side
+        )
+
+        # Hand landmarks are drawn by frontend MediaPipe; avoid duplicate backend pass.
         hand_landmarks = []
-        if enable_hand_detection and face_system.hand_detection_enabled:
-            print("Detecting hands for recognition request...")
-            hand_landmarks = face_system.hand_detector.detect_hands(frame)
-            print(f"Detected {len(hand_landmarks)} hand(s)")
+
+        if teacher_allowed_ids is not None:
+            results, masked_count = _apply_teacher_scope_to_recognition_results(results, teacher_allowed_ids)
+            recognized_count = len([
+                face for face in results
+                if face.get('name') != 'Unknown'
+            ])
+            total_faces = len(results)
+            optimization_stats = dict(optimization_stats or {})
+            optimization_stats['recognized_count'] = recognized_count
+            optimization_stats['total_faces'] = total_faces
+            optimization_stats['optimization_rate'] = (
+                ((total_faces - recognized_count) / total_faces) * 100
+                if total_faces > 0 else 0
+            )
+
+            active_modal = next(
+                (face.get('modal_info') for face in results if face.get('modal_info', {}).get('modal_active')),
+                None
+            )
+            modal_info = active_modal if active_modal else {'modal_active': False}
+            if teacher_scope_debug is not None:
+                teacher_scope_debug['masked_out_of_scope'] = masked_count
     
     return jsonify({
         'success': True,
         'faces': results,
         'optimization_stats': optimization_stats,
+        'modal_info': modal_info,
         'hand_landmarks': hand_landmarks,  # Add hand landmarks to response
         'session_id': session_id,
+        'camera': camera_id,
         'timestamp': datetime.now().isoformat(),
         'debug_info': {
             'hand_detection_enabled': face_system.hand_detection_enabled,
             'hands_detected': len(hand_landmarks),
             'faces_detected': len(results)
-        }
+        },
+        'debug_scope': teacher_scope_debug
     })
 
 @app.route('/api/clear_tracking', methods=['POST'])
@@ -2115,6 +2997,227 @@ def delete_section():
     
     return jsonify(result)
 
+# ===================================================================
+# WEBSOCKET ENDPOINT FOR REAL-TIME STREAMING
+# ===================================================================
+
+@sock.route('/ws/recognize')
+def websocket_recognize(ws):
+    """WebSocket endpoint for real-time face recognition streaming"""
+    print("WebSocket client connected")
+    
+    # WebSocket session configuration (support per-camera session ids)
+    ws_config = {
+        'session_id_A': None,
+        'session_id_B': None,
+        'section': None,
+        'enable_hand_detection': True,
+        'enable_tracking': True,
+        'ai_input_max_side': 960,
+        'teacher_scope_enabled': False,
+        'teacher_allowed_ids': None
+    }
+    
+    try:
+        while True:
+            # Receive message from client
+            message = ws.receive()
+            
+            if not message:
+                continue
+                
+            try:
+                data = json.loads(message)
+                msg_type = data.get('type')
+                
+                # Handle configuration message
+                if msg_type == 'config':
+                    # Accept optional per-camera session ids
+                    ws_config['session_id_A'] = data.get('session_id_A')
+                    ws_config['session_id_B'] = data.get('session_id_B')
+                    ws_config['section'] = data.get('section')
+                    ws_config['enable_hand_detection'] = data.get('enable_hand_detection', True)
+                    ws_config['enable_tracking'] = data.get('enable_tracking', True)
+                    ws_config['ai_input_max_side'] = data.get('ai_input_max_side', 960)
+
+                    if session.get('role') == 'teacher':
+                        teacher = _get_current_teacher_from_session()
+                        if not teacher:
+                            ws.send(json.dumps({
+                                'type': 'error',
+                                'message': 'Teacher session is invalid'
+                            }))
+                            continue
+
+                        teacher_class_pairs = _get_teacher_class_pairs(teacher)
+                        if not teacher_class_pairs:
+                            ws_config['teacher_scope_enabled'] = True
+                            ws_config['teacher_allowed_ids'] = set()
+                            ws_config['section'] = None
+                        else:
+                            ws_config['teacher_scope_enabled'] = True
+                            ws_config['teacher_allowed_ids'] = _get_teacher_allowed_student_ids(teacher)
+
+                            allowed_sections = {
+                                scope.get('section')
+                                for scope in teacher_class_pairs
+                                if scope.get('section')
+                            }
+                            requested_section_key = _normalize_class_value(data.get('section'))
+                            selected_scope = _get_selected_teacher_class_from_session()
+                            selected_section_key = selected_scope.get('section')
+
+                            if requested_section_key and requested_section_key in allowed_sections:
+                                ws_config['section'] = requested_section_key
+                            elif selected_section_key and selected_section_key in allowed_sections:
+                                ws_config['section'] = selected_section_key
+                            elif len(allowed_sections) == 1:
+                                ws_config['section'] = next(iter(allowed_sections))
+                            else:
+                                ws_config['section'] = None
+                    else:
+                        ws_config['teacher_scope_enabled'] = False
+                        ws_config['teacher_allowed_ids'] = None
+
+                    print(f"WebSocket configured: sessionA={ws_config['session_id_A']}, sessionB={ws_config['session_id_B']}, section={ws_config['section']}")
+                    
+                    # Send acknowledgment
+                    ws.send(json.dumps({
+                        'type': 'config_ack',
+                        'message': 'Configuration received'
+                    }))
+                
+                # Handle frame data
+                elif msg_type == 'frame':
+                    image_data = data.get('image', '').split(',')[1]
+                    camera_id = data.get('camera', None)
+                    frame_seq = data.get('frame_seq', None)
+                    
+                    # Decode base64 image
+                    nparr = np.frombuffer(base64.b64decode(image_data), np.uint8)
+                    frame = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+                    
+                    if frame is None:
+                        ws.send(json.dumps({
+                            'type': 'error',
+                            'message': 'Failed to decode image'
+                        }))
+                        continue
+                    
+                    # Select or create a session id for this camera so tracking is independent
+                    if camera_id == 'B':
+                        sess = ws_config.get('session_id_B')
+                        if not sess:
+                            sess = f"{uuid.uuid4()}_B"
+                            ws_config['session_id_B'] = sess
+                    else:
+                        sess = ws_config.get('session_id_A')
+                        if not sess:
+                            sess = f"{uuid.uuid4()}_A"
+                            ws_config['session_id_A'] = sess
+
+                    # Process frame with face recognition
+                    with system_lock:
+                        section_name = ws_config['section']
+                        if section_name:
+                            section_lookup = {
+                                _normalize_class_value(sec): sec
+                                for sec in face_system.face_database.get('section_list', [])
+                            }
+                            section_name = section_lookup.get(_normalize_class_value(section_name), section_name)
+
+                        camera_slot = 'camera2' if camera_id == 'B' else 'camera1'
+                        results, optimization_stats, modal_info = face_system.recognize_faces_with_tracking(
+                            frame,
+                            section_name,
+                            sess,
+                            camera_slot=camera_slot,
+                            modal_session_id=sess,
+                            frame_ts=time.time(),
+                            ai_input_max_side=ws_config.get('ai_input_max_side', 960)
+                        )
+
+                        # Hand landmarks are drawn by frontend MediaPipe; avoid duplicate backend pass.
+                        hand_landmarks = []
+
+                        if ws_config.get('teacher_scope_enabled'):
+                            results, masked_count = _apply_teacher_scope_to_recognition_results(
+                                results,
+                                ws_config.get('teacher_allowed_ids')
+                            )
+
+                            recognized_count = len([
+                                face for face in results
+                                if face.get('name') != 'Unknown'
+                            ])
+                            total_faces = len(results)
+                            optimization_stats = dict(optimization_stats or {})
+                            optimization_stats['recognized_count'] = recognized_count
+                            optimization_stats['total_faces'] = total_faces
+                            optimization_stats['optimization_rate'] = (
+                                ((total_faces - recognized_count) / total_faces) * 100
+                                if total_faces > 0 else 0
+                            )
+
+                            active_modal = next(
+                                (face.get('modal_info') for face in results if face.get('modal_info', {}).get('modal_active')),
+                                None
+                            )
+                            modal_info = active_modal if active_modal else {'modal_active': False}
+                        else:
+                            masked_count = 0
+                    
+                    # Send results back to client (include camera id if provided)
+                    resp = {
+                        'type': 'recognition_result',
+                        'faces': results,
+                        'optimization_stats': optimization_stats,
+                        'modal_info': modal_info,
+                        'hand_landmarks': hand_landmarks,
+                        'frame_seq': frame_seq,
+                        'frame_size': {
+                            'width': int(frame.shape[1]),
+                            'height': int(frame.shape[0])
+                        },
+                        'debug_scope': {
+                            'scope_enforced': bool(ws_config.get('teacher_scope_enabled')),
+                            'allowed_students_count': len(ws_config.get('teacher_allowed_ids') or []),
+                            'masked_out_of_scope': int(masked_count or 0),
+                        },
+                        'session_id': sess,
+                        'timestamp': datetime.now().isoformat()
+                    }
+                    if camera_id is not None:
+                        resp['camera'] = camera_id
+
+                    ws.send(json.dumps(resp))
+                
+                # Handle ping message (keep-alive)
+                elif msg_type == 'ping':
+                    ws.send(json.dumps({'type': 'pong'}))
+                    
+            except json.JSONDecodeError as e:
+                print(f"JSON decode error: {e}")
+                ws.send(json.dumps({
+                    'type': 'error',
+                    'message': 'Invalid JSON format'
+                }))
+            except Exception as e:
+                print(f"Error processing WebSocket message: {e}")
+                ws.send(json.dumps({
+                    'type': 'error',
+                    'message': str(e)
+                }))
+                
+    except Exception as e:
+        print(f"WebSocket connection error: {e}")
+    finally:
+        print("WebSocket client disconnected")
+
+# ===================================================================
+# END WEBSOCKET ENDPOINT
+# ===================================================================
+
 @app.route('/api/check_session', methods=['GET'])
 def check_session():
     if 'registration_session' in session:
@@ -2155,7 +3258,17 @@ def mark_attendance():
         student_name = data.get('student_name')
         section = data.get('section')
         date_str = data.get('date')
-        status = data.get('status', 'present')
+        status_raw = data.get('status', 'Present')
+        status_map = {
+            'present': 'Present',
+            'absent': 'Absent',
+            'late': 'Late',
+            'excused': 'Excused',
+        }
+        status_key = str(status_raw or 'present').strip().lower()
+        if status_key not in status_map:
+            return jsonify({'success': False, 'message': f"Invalid status '{status_raw}'"}), 400
+        status = status_map[status_key]
         
         if not student_id or student_id == 'N/A':
             return jsonify({'success': False, 'message': 'Student ID required'})
@@ -2190,6 +3303,12 @@ def mark_attendance():
                 'success': False, 
                 'message': f'Student {student_name or student_id} not found in database'
             })
+
+        if not _teacher_can_access_student(student):
+            return jsonify({
+                'success': False,
+                'message': 'Access denied for this student'
+            }), 403
         
         # Check if attendance already exists for today
         existing_attendance = Attendance.query.filter(
@@ -2200,10 +3319,41 @@ def mark_attendance():
         ).first()
         
         if existing_attendance:
+            existing_status = status_map.get(
+                str(existing_attendance.status or '').strip().lower(),
+                str(existing_attendance.status or 'Absent').strip().title() or 'Absent'
+            )
+
+            updated = False
+
+            # Normalize legacy lowercase statuses so all modules read the same values.
+            if existing_attendance.status != existing_status:
+                existing_attendance.status = existing_status
+                updated = True
+
+            # Auto/manual save behaves like upsert: if the day record exists but status differs,
+            # update it to the requested status.
+            if existing_status != status:
+                existing_attendance.status = status
+                existing_status = status
+                updated = True
+
+            if updated:
+                db.session.commit()
+                return jsonify({
+                    'success': True,
+                    'message': f'Attendance updated for {student.name}',
+                    'already_marked': True,
+                    'updated': True,
+                    'status': existing_status
+                })
+
             return jsonify({
                 'success': True,
                 'message': f'Attendance already marked for {student.name} today',
-                'already_marked': True
+                'already_marked': True,
+                'updated': False,
+                'status': existing_status
             })
         
         # Create new attendance record
@@ -2221,7 +3371,8 @@ def mark_attendance():
             'message': f'Attendance marked for {student.name}',
             'student_name': student.name,
             'student_id': student.student_id,
-            'section': student.section
+            'section': student.section,
+            'status': status
         })
         
     except Exception as e:
@@ -2239,9 +3390,15 @@ from sqlalchemy import and_
 def today_attendance():
     try:
         today = date.today()
-        
-        # Count today's attendance
-        attendance_count = Attendance.query.filter_by(date=today).count()
+        teacher = _get_current_teacher_from_session()
+        teacher_class_pairs = _get_teacher_class_pairs(teacher) if teacher else []
+
+        status_map = {
+            'present': 'Present',
+            'absent': 'Absent',
+            'late': 'Late',
+            'excused': 'Excused',
+        }
         
         # Get list of students marked present today
         # Get all data first, then compute names in Python
@@ -2250,7 +3407,11 @@ def today_attendance():
             Student.middle_initial,
             Student.last_name,
             Student.student_id,
-            Student.section
+            Student.college,
+            Student.department,
+            Student.section,
+            Student.grade_level,
+            Attendance.status
         ).join(
             Attendance, 
             Student.id == Attendance.student_id
@@ -2260,23 +3421,58 @@ def today_attendance():
         
         # Build the attendance list with computed names
         attendance_list = []
+        status_summary = {
+            'Present': 0,
+            'Absent': 0,
+            'Late': 0,
+            'Excused': 0,
+        }
+
         for data in today_attendance_data:
+            if teacher:
+                if not _scope_matches_values(
+                    data.college,
+                    data.department,
+                    data.grade_level,
+                    data.section,
+                    teacher_class_pairs,
+                ):
+                    continue
+
             # Build the name manually
             if data.middle_initial:
                 full_name = f"{data.first_name} {data.middle_initial}. {data.last_name}"
             else:
                 full_name = f"{data.first_name} {data.last_name}"
+
+            normalized_status = status_map.get(
+                str(data.status or '').strip().lower(),
+                str(data.status or 'Absent').strip().title() or 'Absent'
+            )
+            if normalized_status not in status_summary:
+                status_summary[normalized_status] = 0
+            status_summary[normalized_status] += 1
             
             attendance_list.append({
                 'name': full_name,
                 'student_id': data.student_id,
-                'section': data.section
+                'college': data.college,
+                'department': data.department,
+                'grade_level': data.grade_level,
+                'section': data.section,
+                'status': normalized_status,
             })
+
+        total_count = len(attendance_list)
+        present_count = status_summary.get('Present', 0)
         
         return jsonify({
             'success': True,
             'date': today.isoformat(),
-            'count': attendance_count,
+            'count': present_count,
+            'present_count': present_count,
+            'total_count': total_count,
+            'status_summary': status_summary,
             'attendance_list': attendance_list
         })
         
@@ -2290,6 +3486,81 @@ def today_attendance():
         })
 
 
+@app.route('/api/consecutive_absentees', methods=['GET'])
+def consecutive_absentees():
+    """Return students whose latest attendance streak contains 3+ consecutive absences."""
+    try:
+        minimum_streak = request.args.get('days', default=3, type=int) or 3
+        minimum_streak = max(1, minimum_streak)
+
+        teacher = _get_current_teacher_from_session()
+        if teacher:
+            students = _get_teacher_students(teacher)
+        else:
+            students = Student.query.all()
+
+        status_map = {
+            'present': 'Present',
+            'absent': 'Absent',
+            'late': 'Late',
+            'excused': 'Excused',
+        }
+
+        result_rows = []
+        for student in students:
+            records = Attendance.query.filter_by(student_id=student.id).order_by(Attendance.date.desc()).all()
+            if not records:
+                continue
+
+            streak = 0
+            streak_dates = []
+            for record in records:
+                normalized_status = status_map.get(
+                    str(record.status or '').strip().lower(),
+                    str(record.status or 'Absent').strip().title() or 'Absent'
+                )
+                if normalized_status != 'Absent':
+                    break
+                streak += 1
+                streak_dates.append(record.date.isoformat())
+
+            if streak < minimum_streak:
+                continue
+
+            result_rows.append({
+                'student_id': student.student_id,
+                'name': student.name,
+                'college': getattr(student, 'college', None),
+                'department': getattr(student, 'department', None),
+                'grade_level': getattr(student, 'grade_level', None),
+                'section': getattr(student, 'section', None),
+                'absence_streak': streak,
+                'streak_dates': streak_dates,
+            })
+
+        result_rows.sort(
+            key=lambda row: (
+                -int(row.get('absence_streak') or 0),
+                str(row.get('name') or '').lower(),
+            )
+        )
+
+        return jsonify({
+            'success': True,
+            'minimum_streak': minimum_streak,
+            'count': len(result_rows),
+            'students': result_rows,
+        })
+    except Exception as e:
+        import traceback
+        print(f"❌ Error fetching consecutive absentees: {str(e)}")
+        print(traceback.format_exc())
+        return jsonify({
+            'success': False,
+            'message': f'Error fetching consecutive absentees: {str(e)}'
+        }), 500
+
+
 # ===================================================================
 # API ENDPOINT: GET ALL STUDENTS
 # ===================================================================
@@ -2297,12 +3568,25 @@ def today_attendance():
 def get_all_students():
     """Get all students from database"""
     try:
-        # Query all students, ordered by section and name
-        students = Student.query.order_by(
-            Student.section, 
-            Student.last_name, 
-            Student.first_name
-        ).all()
+        teacher = _get_current_teacher_from_session()
+
+        # Query students (scoped for teachers)
+        if teacher:
+            students = _get_teacher_students(teacher)
+            students = sorted(
+                students,
+                key=lambda s: (
+                    _normalize_class_value(s.section),
+                    _normalize_class_value(s.last_name),
+                    _normalize_class_value(s.first_name)
+                )
+            )
+        else:
+            students = Student.query.order_by(
+                Student.section,
+                Student.last_name,
+                Student.first_name
+            ).all()
         
         student_list = []
         for student in students:
@@ -2333,6 +3617,8 @@ def get_all_students():
                 'middle_initial': student.middle_initial,
                 'last_name': student.last_name,
                 'email': student.email,
+                'college': getattr(student, 'college', 'College of Engineering'),
+                'department': getattr(student, 'department', 'Computer Engineering'),
                 'section': student.section,
                 'grade_level': student.grade_level,
                 'gender': student.gender,
@@ -2360,10 +3646,25 @@ def get_all_students():
 def get_students_by_section(section_name):
     """Get students filtered by section"""
     try:
-        students = Student.query.filter_by(section=section_name).order_by(
-            Student.last_name, 
-            Student.first_name
-        ).all()
+        teacher = _get_current_teacher_from_session()
+
+        if teacher:
+            students = [
+                s for s in _get_teacher_students(teacher)
+                if _normalize_class_value(s.section) == _normalize_class_value(section_name)
+            ]
+            students = sorted(
+                students,
+                key=lambda s: (
+                    _normalize_class_value(s.last_name),
+                    _normalize_class_value(s.first_name)
+                )
+            )
+        else:
+            students = Student.query.filter_by(section=section_name).order_by(
+                Student.last_name,
+                Student.first_name
+            ).all()
         
         student_list = []
         for student in students:
@@ -2378,6 +3679,8 @@ def get_students_by_section(section_name):
                 'id': student.id,
                 'student_id': student.student_id,
                 'name': student.name,
+                'college': getattr(student, 'college', 'College of Engineering'),
+                'department': getattr(student, 'department', 'Computer Engineering'),
                 'section': student.section,
                 'grade_level': student.grade_level,
                 'image_url': image_url
@@ -2385,7 +3688,7 @@ def get_students_by_section(section_name):
         
         return jsonify({
             'success': True,
-            'count': len(student_list),
+            'count': len(student_list),  # Fix the count to reflect the filtered list                                
             'section': section_name,
             'students': student_list
         })

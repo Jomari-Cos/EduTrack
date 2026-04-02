@@ -17,30 +17,39 @@
             background: black;
             border-radius: 12px;
             overflow: hidden;
-            min-height: calc(100vh - 180px);
-            max-height: calc(100vh - 180px);
+            min-height: 0;
+            max-height: none;
+            aspect-ratio: 16 / 9;
             border: 1px solid #e5e7eb;
             box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
         }
-        #video {
+        #video,
+        #video2 {
             width: 100%;
             height: 100%;
-            max-height: calc(100vh - 180px);
             object-fit: contain;
             display: block;
             position: relative;
             z-index: 1;
-            transform: scaleX(-1);
         }
-        #overlay {
+        #overlay,
+        #overlay2,
+        #overlayHands,
+        #overlayHands2 {
             position: absolute;
             top: 0;
             left: 0;
             width: 100%;
             height: 100%;
-            z-index: 2;
             pointer-events: none;
-            transform: scaleX(-1);
+        }
+        #overlay,
+        #overlay2 {
+            z-index: 2;
+        }
+        #overlayHands,
+        #overlayHands2 {
+            z-index: 3;
         }
         .face-card {
             background: rgba(255,255,255,0.98);
@@ -90,7 +99,8 @@
             box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
             border: 1px solid #e5e7eb;
         }
-        #noCamera {
+        #noCamera,
+        #noCamera2 {
             position: absolute;
             top: 0;
             left: 0;

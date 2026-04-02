@@ -21,14 +21,20 @@ function fillTeacherAssignedClasses() {
     select.innerHTML = '<option value="">Select a class</option>';
 
     assignedClasses.forEach(cls => {
+        const college = cls.college || cls.college_level || "";
+        const department = cls.department || cls.department_level || "";
         const grade = cls.grade || "?";
         const section = cls.section || "?";
         const subject = cls.subject || "No Subject";
 
         const option = document.createElement("option");
         option.value = `${grade}-${section}-${subject}`;
+        option.dataset.college = college;
+        option.dataset.department = department;
+        option.dataset.grade = grade;
+        option.dataset.section = section;
         option.dataset.subject = subject;
-        option.textContent = `Grade ${grade} - ${section} (${subject})`;
+        option.textContent = `${college ? `${college} | ` : ""}${department ? `${department} | ` : ""}Level ${grade} - ${section} (${subject})`;
         select.appendChild(option);
     });
 
@@ -38,10 +44,14 @@ function fillTeacherAssignedClasses() {
     }
 
     select.addEventListener("change", async () => {
-        const selected = select.value;
-        if (!selected) return;
+        const selectedOption = select.options[select.selectedIndex];
+        if (!selectedOption || !selectedOption.value) return;
 
-        const [grade, section, subject] = selected.split("-").map(s => s.trim());
+        const college = selectedOption.dataset.college || "";
+        const department = selectedOption.dataset.department || "";
+        const grade = selectedOption.dataset.grade || "";
+        const section = selectedOption.dataset.section || "";
+        const subject = selectedOption.dataset.subject || "";
         SubjectClass = subject;
         
         filterStudentsBySection(grade, section);
@@ -51,6 +61,8 @@ function fillTeacherAssignedClasses() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+            college,
+            department,
             grade,
             section,
             subject,
@@ -244,7 +256,7 @@ async function loadTopStudents(grade = "", section = "", subject = "") {
         container.innerHTML += `
             <div class="mb-4 text-center">
                 <h3 class="text-lg font-bold text-gray-800">${headerText}</h3>
-                <p class="text-sm text-gray-600">Based on 70% academic performance + 30% attendance</p>
+                <p class="text-sm text-gray-600">Ranked by total accumulated score points</p>
             </div>`;
 
         const getGradientBadge = (value) => {
@@ -259,6 +271,9 @@ async function loadTopStudents(grade = "", section = "", subject = "") {
             const ringColor = ringColors[rankIdx] || "ring-gray-400";
             const cardBg = bgColors[rankIdx] || "bg-gray-50/20";
             const rankEmoji = rankEmojis[rankIdx] || "";
+            const recitationGrade = Number(student.recitation_grade ?? student.average_score ?? 0).toFixed(2);
+            const attendanceGrade = Number(student.attendance_grade ?? student.attendance ?? 0).toFixed(2);
+            const totalPoints = Number(student.total_points ?? 0).toFixed(2);
 
             const hasPhoto = student.photo && student.photo.trim() !== "" && !student.photo.endsWith("default_avatar.png");
             const firstLetter = student.name.charAt(0).toUpperCase();
@@ -272,13 +287,14 @@ async function loadTopStudents(grade = "", section = "", subject = "") {
                     <div class="flex-1">
                         <p class="font-semibold text-gray-900 text-lg">${student.name}</p>
                         <p class="text-sm text-gray-600">
-                            <span class="font-medium">${student.performance}% Overall</span>
+                            <span class="font-medium">Total Points: ${totalPoints}</span>
                             ${student.subject && student.subject !== 'Overall' ? `<span class="text-gray-400 ml-2">• ${student.subject}</span>` : ''}
                         </p>
-                        <p class="text-xs text-gray-500 mt-1">Grade ${student.grade} - ${student.section}</p>
+                        <p class="text-xs text-gray-500 mt-1">${student.college || "College of Engineering"} | ${student.department || "Computer Engineering"}</p>
+                        <p class="text-xs text-gray-500">Level ${student.grade} - ${student.section}</p>
                         <div class="mt-2 flex gap-2 flex-wrap text-xs">
-                            <span class="px-2 py-1 rounded-full ${getGradientBadge(student.average_score)}">${student.average_score}% Score</span>
-                            <span class="px-2 py-1 rounded-full ${getGradientBadge(student.attendance)}">${student.attendance}% Attendance</span>
+                            <span class="px-2 py-1 rounded-full ${getGradientBadge(Number(recitationGrade))}">${recitationGrade}% Recitation</span>
+                            <span class="px-2 py-1 rounded-full ${getGradientBadge(Number(attendanceGrade))}">${attendanceGrade}% Attendance</span>
                         </div>
                     </div>
                     <div class="text-right flex flex-col items-end">

@@ -10,6 +10,11 @@ class VirtualKeyboard {
         this.isShift = false;
         this.keyboardElement = null;
         this.styleElement = null;
+        this.repeatHoldTimeout = null;
+        this.repeatHoldInterval = null;
+        this.repeatHoldKey = null;
+        this.suppressAutoShowOnce = false;
+        this.boundPointerUpHandler = null;
         
         // New properties for special characters
         this.currentLayout = 'default'; // 'default', 'special1', 'special2', 'symbols'
@@ -50,8 +55,78 @@ class VirtualKeyboard {
                 [' ', '.com', '@', '.']
             ]
         };
+
+        this.emailShortcuts = ['.edu.ph', '@gmail.com', '@yahoo.com', '@outlook.com'];
         
         this.init();
+    }
+
+    isNavigableField(el) {
+        if (!el || el.disabled || el.readOnly || el.tabIndex === -1) {
+            return false;
+        }
+
+        if (el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') {
+            return true;
+        }
+
+        if (el.tagName !== 'INPUT') {
+            return false;
+        }
+
+        const allowedTypes = ['text', 'email', 'tel', 'number', 'password', 'search', 'url'];
+        return allowedTypes.includes((el.type || '').toLowerCase());
+    }
+
+    getNavigableFields(form) {
+        if (!form) return [];
+
+        const all = Array.from(form.querySelectorAll('input, textarea, select'));
+        return all.filter((el) => {
+            if (!this.isNavigableField(el)) return false;
+
+            // Skip visually hidden elements.
+            const style = window.getComputedStyle(el);
+            if (style.display === 'none' || style.visibility === 'hidden') return false;
+            if (el.offsetParent === null && style.position !== 'fixed') return false;
+            return true;
+        });
+    }
+
+    supportsNativeSelection(input) {
+        return !!input && typeof input.selectionStart === 'number' && typeof input.selectionEnd === 'number';
+    }
+
+    isEmailInputActive() {
+        return !!this.activeInput && this.activeInput.tagName === 'INPUT' && this.activeInput.type === 'email';
+    }
+
+    getCursorRange(input) {
+        if (!input) {
+            return { start: 0, end: 0 };
+        }
+
+        if (this.supportsNativeSelection(input)) {
+            const start = input.selectionStart ?? input.value.length;
+            const end = input.selectionEnd ?? start;
+            return { start, end };
+        }
+
+        const saved = parseInt(input.dataset.virtualCursor || input.value.length, 10);
+        const safe = Number.isFinite(saved) ? Math.max(0, Math.min(saved, input.value.length)) : input.value.length;
+        return { start: safe, end: safe };
+    }
+
+    setCursorPosition(input, position) {
+        if (!input) return;
+        const safe = Math.max(0, Math.min(position, input.value.length));
+
+        if (this.supportsNativeSelection(input)) {
+            input.setSelectionRange(safe, safe);
+            return;
+        }
+
+        input.dataset.virtualCursor = safe;
     }
 
     init() {
@@ -72,6 +147,8 @@ class VirtualKeyboard {
             if (this.activeInput) {
                 this.adjustKeyboardPosition();
             }
+            // Keep keyboard sized appropriately on viewport changes
+            this.adjustKeyboardSize();
         });
 
         // Add global input listener
@@ -96,6 +173,12 @@ class VirtualKeyboard {
                 transition: transform 0.3s ease;
                 z-index: 10000;
                 font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+                /* Responsive limits: prefer occupying up to 50vh but never exceed 420px */
+                max-height: min(50vh, 420px);
+                height: auto;
+                overflow: hidden;
+                /* On iOS devices with a notch */
+                padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
             }
             
             .virtual-keyboard-container.show {
@@ -175,6 +258,7 @@ class VirtualKeyboard {
                 overflow-x: auto;
                 white-space: nowrap;
                 cursor: text;
+                flex-shrink: 0;
             }
             
             .preview-content {
@@ -221,6 +305,9 @@ class VirtualKeyboard {
                 display: flex;
                 flex-direction: column;
                 gap: 8px;
+                /* Allow keys area to scroll when keyboard height is constrained */
+                overflow-y: auto;
+                max-height: calc(100% - 140px);
             }
             
             .keyboard-row {
@@ -228,15 +315,25 @@ class VirtualKeyboard {
                 gap: 5px;
                 justify-content: center;
             }
+
+            .keyboard-row.keyboard-bottom-row {
+                position: sticky;
+                bottom: 0;
+                z-index: 6;
+                /* subtle backdrop so controls read over keys */
+                background: linear-gradient(180deg, rgba(0,0,0,0), #D1D5DB 60%);
+                padding-top: 6px;
+                margin-bottom: 0;
+            }
             
             .keyboard-key {
                 background: white;
                 border: none;
                 border-radius: 8px;
-                padding: 15px 0;
-                min-width: 40px;
+                padding: 12px 0;
+                min-width: var(--vk-key-min, 40px);
                 flex: 1;
-                font-size: 18px;
+                font-size: var(--vk-key-size, 18px);
                 font-weight: 500;
                 color: #1F2937;
                 box-shadow: 0 3px 0 #9CA3AF;
@@ -283,6 +380,8 @@ class VirtualKeyboard {
                 background: #3B82F6;
                 box-shadow: 0 3px 0 #1E40AF;
                 color: white;
+                flex: 1.4;
+                font-weight: 700;
             }
             
             .keyboard-key.enter:active {
@@ -337,6 +436,24 @@ class VirtualKeyboard {
             .keyboard-key.enye:active {
                 background: #DB2777;
             }
+
+            .email-shortcuts-row {
+                margin-top: 2px;
+            }
+
+            .keyboard-key.email-shortcut {
+                background: #0EA5E9;
+                color: white;
+                box-shadow: 0 3px 0 #0369A1;
+                font-size: 14px;
+                padding: 12px 6px;
+                min-width: 56px;
+                flex: 1.4;
+            }
+
+            .keyboard-key.email-shortcut:active {
+                background: #0284C7;
+            }
             
             .keyboard-active-input {
                 outline: 3px solid #3B82F6 !important;
@@ -346,8 +463,8 @@ class VirtualKeyboard {
             
             @media (max-width: 600px) {
                 .keyboard-key {
-                    padding: 12px 0;
-                    font-size: 16px;
+                    padding: 10px 0;
+                    font-size: calc(var(--vk-key-size, 16px) - 2px);
                     min-width: 30px;
                 }
                 
@@ -359,6 +476,13 @@ class VirtualKeyboard {
                 .keyboard-layout-btn {
                     padding: 4px 6px;
                     font-size: 12px;
+                }
+
+                .keyboard-key.email-shortcut {
+                    font-size: 12px;
+                    padding: 10px 4px;
+                    min-width: 44px;
+                    flex: 1.2;
                 }
             }
         `;
@@ -404,6 +528,12 @@ class VirtualKeyboard {
         
         // Attach keyboard key listeners
         this.attachKeyListeners();
+        
+        // Initial size adjustment for responsive layout
+        this.adjustKeyboardSize = this.adjustKeyboardSize?.bind(this) || this.adjustKeyboardSize;
+        if (typeof this.adjustKeyboardSize === 'function') {
+            this.adjustKeyboardSize();
+        }
         
         // Close button
         document.getElementById('keyboardCloseBtn').addEventListener('click', () => {
@@ -479,17 +609,28 @@ class VirtualKeyboard {
         }
         
         // Add bottom row with special keys including left and right arrows between . and Enter
+        // Make this row sticky so Enter/Tab/space remain visible when keys scroll
+        // Reorder so Enter is centered in the control row
         html += `
-            <div class="keyboard-row">
+            <div class="keyboard-row keyboard-bottom-row">
                 <button class="keyboard-key special" data-key="123">123</button>
                 <button class="keyboard-key special shift" data-key="Shift">⇧</button>
+                <button class="keyboard-key special" data-key="Tab">Tab</button>
+                <button class="keyboard-key special enter" data-key="Enter">↵ Enter</button>
                 <button class="keyboard-key special space" data-key=" ">space</button>
                 <button class="keyboard-key special" data-key=".">.</button>
                 <button class="keyboard-key special arrow" data-key="ArrowLeft">←</button>
                 <button class="keyboard-key special arrow" data-key="ArrowRight">→</button>
-                <button class="keyboard-key special enter" data-key="Enter">↵ Enter</button>
             </div>
         `;
+
+        if (this.isEmailInputActive()) {
+            html += '<div class="keyboard-row email-shortcuts-row">';
+            this.emailShortcuts.forEach((shortcut) => {
+                html += `<button class="keyboard-key email-shortcut" data-key="${shortcut}">${shortcut}</button>`;
+            });
+            html += '</div>';
+        }
         
         keysContainer.innerHTML = html;
         
@@ -537,24 +678,35 @@ class VirtualKeyboard {
                 if (target.readOnly || target.disabled) {
                     return;
                 }
+
+                if (this.suppressAutoShowOnce) {
+                    this.suppressAutoShowOnce = false;
+                    this.activeInput = target;
+                    target.classList.add('keyboard-active-input');
+                    this.updatePreview();
+                    return;
+                }
                 
+                const previousEmailMode = this.isEmailInputActive();
                 this.activeInput = target;
                 this.showKeyboard();
+
+                const currentEmailMode = this.isEmailInputActive();
+                if (previousEmailMode !== currentEmailMode) {
+                    this.renderKeyboardLayout(this.currentLayout);
+                    this.attachKeyListeners();
+                }
                 
-                // Move cursor to the end for all field types including email
+                // Preserve current cursor when possible; otherwise move to end.
                 setTimeout(() => {
                     if (this.activeInput) {
                         const len = this.activeInput.value.length;
-                        
-                        // For email inputs, store virtual cursor position
-                        if (this.activeInput.type === 'email') {
-                            this.activeInput.dataset.virtualCursor = len;
-                        } else {
-                            // For other inputs, we can use setSelectionRange
-                            this.activeInput.focus();
-                            this.activeInput.setSelectionRange(len, len);
-                        }
-                        
+                        const nativePos = this.supportsNativeSelection(this.activeInput)
+                            ? (this.activeInput.selectionStart ?? len)
+                            : len;
+                        this.activeInput.focus();
+                        this.setCursorPosition(this.activeInput, nativePos);
+
                         // Force update preview after cursor is set
                         this.updatePreview();
                     }
@@ -569,17 +721,6 @@ class VirtualKeyboard {
             if (e.target.classList.contains('keyboard-active-input')) {
                 e.target.classList.remove('keyboard-active-input');
             }
-            
-            // Don't immediately clear activeInput to allow for preview updates
-            setTimeout(() => {
-                if (this.activeInput && document.activeElement !== this.activeInput) {
-                    // Only clear if focus is truly gone
-                    if (!document.activeElement || document.activeElement !== this.activeInput) {
-                        this.activeInput = null;
-                        this.updatePreview();
-                    }
-                }
-            }, 100);
         });
         
         // Track cursor position changes
@@ -592,62 +733,77 @@ class VirtualKeyboard {
 
     attachKeyListeners() {
         const keys = this.keyboardElement.querySelectorAll('.keyboard-key');
+
+        const stopRepeatHold = () => {
+            if (this.repeatHoldTimeout) {
+                clearTimeout(this.repeatHoldTimeout);
+                this.repeatHoldTimeout = null;
+            }
+            if (this.repeatHoldInterval) {
+                clearInterval(this.repeatHoldInterval);
+                this.repeatHoldInterval = null;
+            }
+            this.repeatHoldKey = null;
+        };
+
+        const repeatableKeys = new Set(['Backspace', 'ArrowLeft', 'ArrowRight']);
+
+        const startRepeatHold = (keyValue, keyEl) => {
+            if (!repeatableKeys.has(keyValue)) {
+                return;
+            }
+
+            stopRepeatHold();
+            this.repeatHoldKey = keyValue;
+
+            const initialDelay = keyValue === 'Backspace' ? 400 : 320;
+            const repeatInterval = keyValue === 'Backspace' ? 70 : 60;
+
+            this.repeatHoldTimeout = setTimeout(() => {
+                this.repeatHoldInterval = setInterval(() => {
+                    if (this.repeatHoldKey === keyValue) {
+                        this.handleKeyPress(keyValue, keyEl);
+                    }
+                }, repeatInterval);
+            }, initialDelay);
+        };
         
         keys.forEach(key => {
-            // Remove existing listeners to avoid duplicates
-            key.removeEventListener('click', this.keyClickHandler);
-            key.removeEventListener('touchstart', this.touchHandler);
-            key.removeEventListener('mousedown', this.mouseDownHandler);
-            
-            // Add new listeners
-            key.addEventListener('click', (e) => {
+            // Prevent default click behavior so input focus remains stable.
+            key.onclick = (e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                
+            };
+
+            // Use pointerdown for reliable touchscreen and mouse behavior.
+            key.onpointerdown = (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+
                 const keyValue = key.dataset.key;
                 this.handleKeyPress(keyValue, key);
-            });
-            
-            // Prevent touch events from triggering other handlers
-            key.addEventListener('touchstart', (e) => {
-                e.preventDefault();
-            });
-            
-            // Add mousedown to prevent blur
-            key.addEventListener('mousedown', (e) => {
-                e.preventDefault();
-            });
+                startRepeatHold(keyValue, key);
+            };
+
+            key.onpointerup = stopRepeatHold;
+            key.onpointercancel = stopRepeatHold;
+            key.onpointerleave = stopRepeatHold;
         });
+
+        if (!this.boundPointerUpHandler) {
+            this.boundPointerUpHandler = stopRepeatHold;
+            document.addEventListener('pointerup', this.boundPointerUpHandler, { passive: true });
+        }
     }
 
     handleKeyPress(keyValue, keyElement) {
         if (!this.activeInput) return;
         
         const input = this.activeInput;
-        const isEmail = input.type === 'email';
+        const disallowSpace = input.type === 'email';
         
         // Get current cursor position
-        let start, end;
-        
-        if (isEmail) {
-            // For email fields, use virtual cursor
-            start = parseInt(input.dataset.virtualCursor);
-            end = start;
-            if (isNaN(start) || start < 0) {
-                start = input.value.length;
-                end = input.value.length;
-            }
-        } else {
-            // For normal inputs, use actual selection
-            start = input.selectionStart;
-            end = input.selectionEnd;
-            
-            // If selection is invalid or null, move to end
-            if (start === null || start === undefined || start < 0) {
-                start = input.value.length;
-                end = input.value.length;
-            }
-        }
+        const { start, end } = this.getCursorRange(input);
         
         const value = input.value;
         
@@ -664,67 +820,63 @@ class VirtualKeyboard {
         }
         
         // Don't allow spaces in email fields
-        if (isEmail && keyValue === ' ') {
+        if (disallowSpace && keyValue === ' ') {
+            return;
+        }
+
+        // Email domain shortcuts should avoid duplicate @ when already present.
+        if (disallowSpace && this.emailShortcuts.includes(keyValue)) {
+            let insertText = keyValue;
+            if (insertText.startsWith('@') && value.slice(0, start).includes('@')) {
+                insertText = insertText.substring(1);
+            }
+
+            const newValue = value.substring(0, start) + insertText + value.substring(end);
+            input.value = newValue;
+            this.setCursorPosition(input, start + insertText.length);
+
+            const inputEvent = new Event('input', {
+                bubbles: true,
+                cancelable: true
+            });
+            input.dispatchEvent(inputEvent);
+
+            const changeEvent = new Event('change', {
+                bubbles: true,
+                cancelable: true
+            });
+            input.dispatchEvent(changeEvent);
+
+            input.focus();
+            this.updatePreview();
             return;
         }
         
         // Handle arrow keys and special keys
         switch(keyValue) {
             case 'ArrowLeft':
-                if (isEmail) {
-                    // For email fields, use virtual cursor
-                    let virtualPos = start;
-                    if (virtualPos > 0) {
-                        virtualPos--;
-                        input.dataset.virtualCursor = virtualPos;
-                    }
-                } else {
-                    // Normal input fields
-                    if (start > 0) {
-                        input.setSelectionRange(start - 1, start - 1);
-                    }
+                if (start > 0) {
+                    this.setCursorPosition(input, start - 1);
                 }
                 break;
                 
             case 'ArrowRight':
-                if (isEmail) {
-                    // For email fields, use virtual cursor
-                    let virtualPos = start;
-                    if (virtualPos < value.length) {
-                        virtualPos++;
-                        input.dataset.virtualCursor = virtualPos;
-                    }
-                } else {
-                    // Normal input fields
-                    if (start < value.length) {
-                        input.setSelectionRange(start + 1, start + 1);
-                    }
+                if (start < value.length) {
+                    this.setCursorPosition(input, start + 1);
                 }
                 break;
                 
             case 'Backspace':
-                if (isEmail) {
-                    // For email fields, use virtual cursor for backspace
-                    let virtualPos = start;
-                    if (virtualPos > 0) {
-                        const newValue = value.substring(0, virtualPos - 1) + value.substring(virtualPos);
-                        input.value = newValue;
-                        virtualPos--;
-                        input.dataset.virtualCursor = virtualPos;
-                    }
-                } else {
-                    // Normal input fields
-                    if (start > 0 && start === end) {
-                        // Delete character before cursor
-                        const newValue = value.substring(0, start - 1) + value.substring(end);
-                        input.value = newValue;
-                        input.setSelectionRange(start - 1, start - 1);
-                    } else if (start !== end) {
-                        // Delete selected text
-                        const newValue = value.substring(0, start) + value.substring(end);
-                        input.value = newValue;
-                        input.setSelectionRange(start, start);
-                    }
+                if (start > 0 && start === end) {
+                    // Delete character before cursor
+                    const newValue = value.substring(0, start - 1) + value.substring(end);
+                    input.value = newValue;
+                    this.setCursorPosition(input, start - 1);
+                } else if (start !== end) {
+                    // Delete selected text
+                    const newValue = value.substring(0, start) + value.substring(end);
+                    input.value = newValue;
+                    this.setCursorPosition(input, start);
                 }
                 break;
                 
@@ -732,24 +884,45 @@ class VirtualKeyboard {
                 if (input.tagName === 'TEXTAREA') {
                     const newValue = value.substring(0, start) + '\n' + value.substring(end);
                     input.value = newValue;
-                    
-                    if (isEmail) {
-                        input.dataset.virtualCursor = start + 1;
-                    } else {
-                        input.setSelectionRange(start + 1, start + 1);
-                    }
+                    this.setCursorPosition(input, start + 1);
                 } else {
-                    // Handle form submission or next input
+                    // For single-line inputs: trigger native Enter behavior (submit) without closing keyboard
+                    const form = input.closest('form');
+                    // Dispatch a keydown Enter event so any listeners run
+                    try {
+                        const ev = new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true });
+                        input.dispatchEvent(ev);
+                    } catch (e) {
+                        // ignore
+                    }
+
+                    if (form) {
+                        if (typeof form.requestSubmit === 'function') {
+                            form.requestSubmit();
+                        } else {
+                            const submitBtn = form.querySelector('[type="submit"]');
+                            if (submitBtn) submitBtn.click();
+                        }
+                    }
+                }
+                break;
+
+            case 'Tab':
+                // Move focus to next navigable field in the same form, keep keyboard open
+                {
                     const form = input.closest('form');
                     if (form) {
-                        const inputs = Array.from(form.querySelectorAll('input:not([type=hidden]):not([readonly]):not([disabled]), textarea:not([readonly]):not([disabled])'));
+                        const inputs = this.getNavigableFields(form);
                         const currentIndex = inputs.indexOf(input);
-                        
-                        if (currentIndex < inputs.length - 1) {
-                            inputs[currentIndex + 1].focus();
-                        } else {
-                            input.blur();
-                            form.dispatchEvent(new Event('submit', { cancelable: true }));
+                        if (currentIndex >= 0 && currentIndex < inputs.length - 1) {
+                            const nextInput = inputs[currentIndex + 1];
+                            nextInput.focus();
+                            // place cursor at end of new input
+                            const len = nextInput.value ? nextInput.value.length : 0;
+                            this.setCursorPosition(nextInput, len);
+                            this.activeInput = nextInput;
+                            nextInput.classList.add('keyboard-active-input');
+                            this.updatePreview();
                         }
                     }
                 }
@@ -775,12 +948,7 @@ class VirtualKeyboard {
                 {
                     const newValue = value.substring(0, start) + '.com' + value.substring(end);
                     input.value = newValue;
-                    
-                    if (isEmail) {
-                        input.dataset.virtualCursor = start + 4;
-                    } else {
-                        input.setSelectionRange(start + 4, start + 4);
-                    }
+                    this.setCursorPosition(input, start + 4);
                 }
                 break;
                 
@@ -791,12 +959,7 @@ class VirtualKeyboard {
                 {
                     const newValue = value.substring(0, start) + keyValue + value.substring(end);
                     input.value = newValue;
-                    
-                    if (isEmail) {
-                        input.dataset.virtualCursor = start + 1;
-                    } else {
-                        input.setSelectionRange(start + 1, start + 1);
-                    }
+                    this.setCursorPosition(input, start + 1);
                 }
                 break;
                 
@@ -815,7 +978,7 @@ class VirtualKeyboard {
                     }
                     // Handle letter case only for default layout
                     else if (this.currentLayout === 'default' && char.length === 1 && char.match(/[a-z]/i)) {
-                        if (isEmail) {
+                        if (input.type === 'email') {
                             // Email fields should be lowercase
                             char = char.toLowerCase();
                         } else {
@@ -841,13 +1004,8 @@ class VirtualKeyboard {
                     
                     // Move cursor after the inserted character
                     const newCursorPos = start + char.length;
-                    
-                    if (isEmail) {
-                        // For email fields, store virtual cursor position
-                        input.dataset.virtualCursor = newCursorPos;
-                    } else {
-                        input.setSelectionRange(newCursorPos, newCursorPos);
-                    }
+
+                    this.setCursorPosition(input, newCursorPos);
                 }
                 break;
         }
@@ -924,6 +1082,10 @@ class VirtualKeyboard {
         
         // Add padding to body to prevent content from being hidden
         setTimeout(() => {
+            // Ensure keyboard size is adapted to current viewport before measuring
+            if (typeof this.adjustKeyboardSize === 'function') {
+                this.adjustKeyboardSize();
+            }
             const keyboardHeight = this.keyboardElement.offsetHeight;
             document.body.style.paddingBottom = keyboardHeight + 'px';
             this.adjustKeyboardPosition();
@@ -931,7 +1093,8 @@ class VirtualKeyboard {
         }, 50);
     }
 
-    hideKeyboard() {
+    hideKeyboard(options = {}) {
+        const { preserveFocus = false } = options;
         if (!this.keyboardElement) return;
         
         this.keyboardElement.classList.remove('show');
@@ -941,7 +1104,9 @@ class VirtualKeyboard {
         
         if (this.activeInput) {
             this.activeInput.classList.remove('keyboard-active-input');
-            this.activeInput.blur();
+            if (!preserveFocus) {
+                this.activeInput.blur();
+            }
             this.activeInput = null;
         }
     }
@@ -964,6 +1129,27 @@ class VirtualKeyboard {
         }
     }
 
+    adjustKeyboardSize() {
+        if (!this.keyboardElement) return;
+
+        // Preferred maximum fraction of viewport to use for keyboard height
+        const preferredFraction = 0.5; // 50% of viewport height
+        const maxPixel = 420; // sensible maximum on large screens
+        const available = Math.min(window.innerHeight * preferredFraction, maxPixel);
+
+        // Apply max-height so CSS overflow can handle scrolling if needed
+        this.keyboardElement.style.maxHeight = available + 'px';
+
+        // Compute key font-size from available height (keeps keys legible)
+        // Map available range to font-size range [14..22]
+        const keySize = Math.max(14, Math.min(22, Math.round(available / 22)));
+        this.keyboardElement.style.setProperty('--vk-key-size', keySize + 'px');
+
+        // Compute minimum key width relative to viewport width
+        const keyMin = Math.max(34, Math.min(56, Math.round(window.innerWidth / 18)));
+        this.keyboardElement.style.setProperty('--vk-key-min', keyMin + 'px');
+    }
+
     updatePreview() {
         const previewContent = document.getElementById('previewContent');
         if (!previewContent) return;
@@ -975,25 +1161,7 @@ class VirtualKeyboard {
         
         const value = this.activeInput.value;
         const placeholder = this.activeInput.placeholder || 'Type here...';
-        const isEmail = this.activeInput.type === 'email';
-        
-        // Get current cursor position
-        let cursorPos;
-        
-        if (isEmail) {
-            // For email fields, use virtual cursor
-            cursorPos = parseInt(this.activeInput.dataset.virtualCursor);
-            if (isNaN(cursorPos) || cursorPos < 0 || cursorPos > value.length) {
-                cursorPos = value.length;
-                this.activeInput.dataset.virtualCursor = cursorPos;
-            }
-        } else {
-            // For normal fields, use actual selection
-            cursorPos = this.activeInput.selectionStart;
-            if (cursorPos === null || cursorPos === undefined || cursorPos < 0) {
-                cursorPos = value.length;
-            }
-        }
+        const { start: cursorPos } = this.getCursorRange(this.activeInput);
         
         // Clear the preview content
         previewContent.innerHTML = '';
@@ -1007,7 +1175,7 @@ class VirtualKeyboard {
             
             // For email fields, we still show the actual text (not password dots)
             if (this.activeInput.type === 'email') {
-                displayText = value; // Show actual email text
+                displayText = value;
             }
             
             // Split text at cursor position
@@ -1076,12 +1244,13 @@ class VirtualKeyboard {
 
     handleOutsideClicks() {
         document.addEventListener('click', (e) => {
+            const clickedFormUI = e.target.closest('label, .form-group, .accordion-content, .modal, [role="dialog"]');
             if (this.keyboardElement && 
                 !this.keyboardElement.contains(e.target) && 
                 e.target !== this.activeInput &&
-                !e.target.matches('input, textarea')) {
-                // Optional: hide keyboard on outside click
-                // this.hideKeyboard();
+                !e.target.matches('input, textarea') &&
+                !clickedFormUI) {
+                this.hideKeyboard();
             }
         });
         
@@ -1097,12 +1266,6 @@ class VirtualKeyboard {
             if (e.target === this.activeInput && this.activeInput) {
                 setTimeout(() => {
                     if (this.activeInput) {
-                        // Get the cursor position from the actual input
-                        if (this.activeInput.type === 'email') {
-                            // For email fields, update virtual cursor to match actual cursor
-                            // Since we can't get actual cursor position, we'll keep it at the end
-                            this.activeInput.dataset.virtualCursor = this.activeInput.value.length;
-                        }
                         this.updatePreview();
                     }
                 }, 10);
@@ -1128,8 +1291,12 @@ class VirtualKeyboard {
 // Initialize keyboard when DOM is ready
 if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => {
-        window.virtualKeyboard = new VirtualKeyboard();
+        if (!window.virtualKeyboard) {
+            window.virtualKeyboard = new VirtualKeyboard();
+        }
     });
 } else {
-    window.virtualKeyboard = new VirtualKeyboard();
+    if (!window.virtualKeyboard) {
+        window.virtualKeyboard = new VirtualKeyboard();
+    }
 }

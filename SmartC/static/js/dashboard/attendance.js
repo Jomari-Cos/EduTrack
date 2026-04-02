@@ -6,6 +6,7 @@ function initAttendanceSystem() {
     initAttendanceStatus();
     attachAttendanceListeners();
     setupAttendanceModal();
+    setupScoreAttendanceModal();
     
     // Apply status badge styles
     document.querySelectorAll(".status-badge").forEach(badge => {
@@ -24,6 +25,241 @@ function initAttendanceSystem() {
     }, 100);
 }
 
+function setupScoreAttendanceModal() {
+    const openBtn = document.getElementById("score-attendance");
+    const modal = document.getElementById("scoreAttendanceModal");
+    const closeBtn = document.getElementById("closeScoreAttendanceModal");
+    const exportCsvBtn = document.getElementById("exportScoreAttendanceCsvBtn");
+    const tableBody = document.getElementById("scoreAttendanceModalBody");
+    const modalTitle = document.getElementById("scoreAttendanceModalTitle");
+
+    if (!openBtn || !modal || !closeBtn || !tableBody) {
+        return;
+    }
+
+    const closeModal = () => {
+        modal.classList.add("hidden");
+        modal.classList.remove("flex");
+    };
+
+    const openModal = () => {
+        modal.classList.remove("hidden");
+        modal.classList.add("flex");
+    };
+
+    const parseSubjectTotals = (rawTotals) => {
+        if (!rawTotals) return {};
+        try {
+            const parsed = JSON.parse(rawTotals);
+            return parsed && typeof parsed === "object" ? parsed : {};
+        } catch (err) {
+            return {};
+        }
+    };
+
+    const getCurrentSubject = () => {
+        const classSelect = document.getElementById("assignedClassSelect");
+        const selectedOption = classSelect?.options?.[classSelect.selectedIndex];
+        const optionSubject = (selectedOption?.dataset?.subject || "").trim();
+        const globalSubject = (typeof window.SubjectClass === "string" ? window.SubjectClass : "").trim();
+        return optionSubject || globalSubject || "";
+    };
+
+    const getSubjectTotalScore = (card, currentSubject) => {
+        const subjectTotals = parseSubjectTotals(card.dataset.subject_totals);
+        const entries = Object.entries(subjectTotals);
+        if (!entries.length) return 0;
+
+        if (currentSubject) {
+            if (Object.prototype.hasOwnProperty.call(subjectTotals, currentSubject)) {
+                return Number(subjectTotals[currentSubject] || 0);
+            }
+
+            const normalizedCurrent = currentSubject.toLowerCase().trim();
+            const match = entries.find(([subject]) => String(subject).toLowerCase().trim() === normalizedCurrent);
+            if (match) {
+                return Number(match[1] || 0);
+            }
+            return 0;
+        }
+
+        return entries.reduce((sum, [, value]) => sum + Number(value || 0), 0);
+    };
+
+    const collectScoreAttendanceRows = () => {
+        const scope = openBtn.closest("section");
+        const cards = Array.from(scope?.querySelectorAll(".student-card") || []);
+        const currentSubject = getCurrentSubject();
+
+        const rows = cards.map((card, index) => {
+            const studentId = (card.dataset.studentId || "N/A").trim();
+            const studentName = (card.dataset.name || card.dataset.studentName || "N/A").trim();
+            const score = Number(card.dataset.score || 0);
+            const subjectTotalScore = getSubjectTotalScore(card, currentSubject);
+            const presentCount = Number(card.dataset.present_count || 0);
+            const lateCount = Number(card.dataset.late_count || 0);
+            const excusedCount = Number(card.dataset.excused_count || 0);
+            const absentCount = Number(card.dataset.absent_count || 0);
+
+            return {
+                index: index + 1,
+                studentId,
+                studentName,
+                score,
+                subjectTotalScore,
+                presentCount,
+                lateCount,
+                excusedCount,
+                absentCount,
+            };
+        });
+
+        return { rows, currentSubject };
+    };
+
+    const downloadCsv = (filename, content) => {
+        const blob = new Blob([content], { type: "text/csv;charset=utf-8;" });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(url);
+    };
+
+    const escapeCsvValue = (value) => {
+        const stringValue = String(value ?? "");
+        if (/[",\n]/.test(stringValue)) {
+            return `"${stringValue.replace(/"/g, '""')}"`;
+        }
+        return stringValue;
+    };
+
+    openBtn.addEventListener("click", () => {
+        const { rows: preparedRows, currentSubject } = collectScoreAttendanceRows();
+        const cards = preparedRows;
+
+        if (modalTitle) {
+            modalTitle.textContent = currentSubject
+                ? `Score and Attendance Summary (${cards.length} Students) - ${currentSubject}`
+                : `Score and Attendance Summary (${cards.length} Students)`;
+        }
+
+        if (!cards.length) {
+            tableBody.innerHTML = `
+                <tr>
+                    <td colspan="9" class="px-4 py-8 text-center text-gray-500 text-sm">No student records found.</td>
+                </tr>
+            `;
+            openModal();
+            return;
+        }
+
+        let totalScoreForSubject = 0;
+
+        const rows = cards.map((student) => {
+            const {
+                index,
+                studentId,
+                studentName,
+                score,
+                subjectTotalScore,
+                presentCount,
+                lateCount,
+                excusedCount,
+                absentCount,
+            } = student;
+
+            totalScoreForSubject += subjectTotalScore;
+
+            return `
+                <tr class="hover:bg-gray-50 transition-colors duration-150">
+                    <td class="px-4 py-3 text-sm text-gray-700">${index}</td>
+                    <td class="px-4 py-3 text-sm font-mono text-gray-700">${studentId}</td>
+                    <td class="px-4 py-3 text-sm font-medium text-gray-900">${studentName}</td>
+                    <td class="px-4 py-3 text-sm font-semibold text-blue-700">${score.toFixed(2)}%</td>
+                    <td class="px-4 py-3 text-sm font-semibold text-indigo-700">${subjectTotalScore.toFixed(2)}</td>
+                    <td class="px-4 py-3 text-sm text-green-700 font-medium">${presentCount}</td>
+                    <td class="px-4 py-3 text-sm text-yellow-700 font-medium">${lateCount}</td>
+                    <td class="px-4 py-3 text-sm text-blue-700 font-medium">${excusedCount}</td>
+                    <td class="px-4 py-3 text-sm text-red-700 font-medium">${absentCount}</td>
+                </tr>
+            `;
+        }).join("");
+
+        tableBody.innerHTML = `${rows}
+            <tr class="bg-gray-50 border-t border-gray-300">
+                <td class="px-4 py-3 text-sm font-semibold text-gray-800" colspan="4">Total (${currentSubject || "All Subjects"})</td>
+                <td class="px-4 py-3 text-sm font-bold text-indigo-800">${totalScoreForSubject.toFixed(2)}</td>
+                <td class="px-4 py-3" colspan="4"></td>
+            </tr>
+        `;
+        openModal();
+    });
+
+    if (exportCsvBtn) {
+        exportCsvBtn.addEventListener("click", () => {
+            const { rows, currentSubject } = collectScoreAttendanceRows();
+            if (!rows.length) {
+                return;
+            }
+
+            const csvHeaders = [
+                "#",
+                "Student ID",
+                "Name",
+                "Avg Score (%)",
+                `Current Subject Total (${currentSubject || "All Subjects"})`,
+                "Present",
+                "Late",
+                "Excused",
+                "Absent",
+            ];
+
+            const csvRows = rows.map((row) => [
+                row.index,
+                row.studentId,
+                row.studentName,
+                row.score.toFixed(2),
+                row.subjectTotalScore.toFixed(2),
+                row.presentCount,
+                row.lateCount,
+                row.excusedCount,
+                row.absentCount,
+            ]);
+
+            const csvContent = [csvHeaders, ...csvRows]
+                .map((line) => line.map(escapeCsvValue).join(","))
+                .join("\n");
+
+            const safeSubject = (currentSubject || "all_subjects")
+                .toLowerCase()
+                .replace(/[^a-z0-9]+/g, "_")
+                .replace(/^_+|_+$/g, "");
+            const dateStamp = new Date().toISOString().slice(0, 10);
+            const filename = `score_attendance_${safeSubject || "all_subjects"}_${dateStamp}.csv`;
+
+            downloadCsv(filename, csvContent);
+        });
+    }
+
+    closeBtn.addEventListener("click", closeModal);
+
+    modal.addEventListener("click", (e) => {
+        if (e.target === modal) {
+            closeModal();
+        }
+    });
+
+    document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && !modal.classList.contains("hidden")) {
+            closeModal();
+        }
+    });
+}
+
 function initAttendanceStatus() {
     document.querySelectorAll(".status-select").forEach((select) => {
         const statusLabel = select.closest(".attendance-row")?.querySelector(".status-label");
@@ -35,8 +271,12 @@ function initAttendanceStatus() {
             if (statusLabel) statusLabel.textContent = e.target.value;
 
             const selected = document.getElementById("assignedClassSelect")?.value;
-            if (selected && typeof loadQuickStats === 'function') {
-                const [grade, section, subject] = selected.split("-").map((s) => s.trim());
+            const classSelect = document.getElementById("assignedClassSelect");
+            const selectedOption = classSelect?.options?.[classSelect.selectedIndex];
+            if (selected && selectedOption && typeof loadQuickStats === 'function') {
+                const grade = selectedOption.dataset.grade || "";
+                const section = selectedOption.dataset.section || "";
+                const subject = selectedOption.dataset.subject || "";
                 await loadQuickStats(grade, section, subject);
             }
         });
@@ -202,19 +442,16 @@ function setupAttendanceModal() {
         tableBody.innerHTML = "";
 
         const classSelect = document.getElementById("assignedClassSelect");
-        const selectedOption = classSelect?.value;
+        const selectedOption = classSelect?.options?.[classSelect.selectedIndex];
 
         let currentGrade = "";
         let currentSection = "";
         let currentSubject = "";
 
-        if (selectedOption) {
-            const parts = selectedOption.split("-").map(part => part.trim());
-            if (parts.length >= 3) {
-                currentGrade = parts[0];
-                currentSection = parts[1];
-                currentSubject = parts[2];
-            }
+        if (selectedOption && selectedOption.value) {
+            currentGrade = selectedOption.dataset.grade || "";
+            currentSection = selectedOption.dataset.section || "";
+            currentSubject = selectedOption.dataset.subject || "";
         }
 
         const today = new Date();
@@ -426,9 +663,17 @@ function isAttendanceMarkedToday(studentId) {
 function getCurrentClassInfo() {
     const classSelect = document.getElementById('assignedClassSelect');
     if (!classSelect || !classSelect.value) return null;
-    
-    const [grade, section, subject] = classSelect.value.split('-').map(s => s.trim());
-    return { grade, section, subject };
+
+    const selectedOption = classSelect.options[classSelect.selectedIndex];
+    if (!selectedOption) return null;
+
+    return {
+        college: selectedOption.dataset.college || "",
+        department: selectedOption.dataset.department || "",
+        grade: selectedOption.dataset.grade || "",
+        section: selectedOption.dataset.section || "",
+        subject: selectedOption.dataset.subject || "",
+    };
 }
 
 // Function to listen for face recognition attendance events

@@ -193,9 +193,11 @@
               <option value="">Select a class</option>
               {% for cls in teacher.get_classes() %}
                 <option value="{{ cls.name or cls.subject }}">
-                  {{ cls.grade if cls.grade else "" }}
+                  {{ cls.college if cls.college else "" }}
+                  {% if cls.department %} | {{ cls.department }}{% endif %}
+                  {% if cls.grade %} | Level {{ cls.grade }}{% endif %}
                   {% if cls.section %} - {{ cls.section }}{% endif %}
-                  | {{ cls.subject if cls.subject else cls.name }}
+                  {% if cls.subject %} ({{ cls.subject }}){% endif %}
                 </option>
               {% endfor %}
             </select>
@@ -277,138 +279,78 @@
         </div>
       </section>
 
-      <!-- Dashboard Panels Wrapper -->
-      <div class="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
-        <!-- Student Attendance Section -->
-        <section class="w-full lg:col-span-2">
-          <div class="bg-white rounded-2xl shadow-md p-6 space-y-5 max-h-[70vh] overflow-y-auto">
-            <!-- Header -->
-            <header class="flex items-center justify-between sticky top-0 bg-white z-10 pb-2 border-b border-gray-200">
+      <!-- Students Pending Face Enrollment -->
+      <section class="mb-8">
+        <div class="bg-white rounded-2xl shadow-sm border border-gray-200 p-6">
+          <div class="flex items-center justify-between mb-4">
+            <div>
               <h2 class="text-2xl font-bold text-gray-900 flex items-center gap-2">
-                <span class="material-symbols-outlined text-blue-600">fact_check</span>
-                Student Attendance
+                <span class="material-symbols-outlined text-indigo-600">face_retouching_natural</span>
+                Students Pending Face Enrollment
               </h2>
-              <button 
-                id="openAttendanceModal"
-                class="text-sm px-3 py-1.5 rounded-md bg-blue-50 text-blue-700 hover:bg-blue-100 transition-all"
-              >
-                View Full List
-              </button>
-            </header>
-
-            <!-- Student Cards -->
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {% for student in students %}
-              <div 
-                class="student-card p-4 bg-gray-50 rounded-xl border border-gray-200 hover:shadow-md transition-all duration-200"
-                data-grade="{{ student.grade_level }}"
-                data-section="{{ student.section }}"
-                data-student-id="{{ student.student_id }}"
-              >
-                <div class="flex justify-between items-start">
-                  <div>
-                    <p class="font-semibold text-gray-900">
-                      {{ student.first_name }}{% if student.middle_initial %} {{ student.middle_initial }}.{% endif %} {{ student.last_name }}
-                    </p>
-                    <p class="text-xs text-gray-500">{{ student.student_id }}</p>
-                  </div>
-
-                  <span 
-                    class="status-badge text-xs font-medium px-2 py-1 rounded-full"
-                    data-status="{{ student.status or 'Absent' }}"
-                  >
-                    {{ student.status or 'Absent' }}
-                  </span>
-                </div>
-
-                <div class="mt-3">
-                  <label class="block text-xs text-gray-500 mb-1">Update Status</label>
-                  <select 
-                    class="status-select w-full px-3 py-1.5 rounded-lg text-sm border border-gray-300 bg-white focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition"
-                    data-student-id="{{ student.student_id }}"
-                    data-status="{{ student.status or 'Absent' }}"
-                  >
-                    <option value="Absent" {% if student.status == 'Absent' or not student.status %}selected{% endif %}>Absent</option>
-                    <option value="Present" {% if student.status == 'Present' %}selected{% endif %}>Present</option>
-                    <option value="Late" {% if student.status == 'Late' %}selected{% endif %}>Late</option>
-                    <option value="Excused" {% if student.status == 'Excused' %}selected{% endif %}>Excused</option>
-                  </select>
-                </div>
-              </div>
-              {% endfor %}
+              <p class="text-sm text-gray-500 mt-1">Only students in your assigned grade and section are shown.</p>
             </div>
+            <button id="refreshPendingEnrollments" class="px-3 py-2 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 text-sm font-medium">
+              Refresh List
+            </button>
           </div>
-        </section>
 
-        <!-- Top 3 Students Section -->
-        <aside class="w-full lg:col-span-1">
-          <div class="bg-white rounded-2xl shadow-lg p-6 space-y-6 max-h-[70vh] overflow-y-auto border border-gray-100">
-            <!-- Header -->
-            <header class="flex items-center justify-between sticky top-0 bg-white z-10 pb-3 border-b border-gray-200">
-              <h2 class="text-2xl font-bold text-gray-900 flex items-center gap-2">
-                <span class="material-symbols-outlined text-green-600">star</span>
-                Top 3 Students
-              </h2>
-            </header>
-
-            <!-- Top Students List -->
-            <section aria-labelledby="top-students" class="pt-4">
-              <h3 id="top-students" class="text-lg font-semibold text-gray-800 mb-4 flex items-center gap-2">
-                <span class="material-symbols-outlined text-yellow-500">emoji_events</span>
-                Leaderboard
-              </h3>
-
-              <div id="top-students-container" class="space-y-4">
-                <!-- 🥇 Student #1 -->
-                <div class="flex items-center gap-4 bg-gray-50 hover:bg-gray-100 rounded-xl p-3 transition-all duration-200 shadow-sm hover:shadow-md">
-                  <div class="w-12 h-12 rounded-full bg-cover bg-center ring-2 ring-green-500"
-                       style='background-image: url("https://lh3.googleusercontent.com/aida-public/AB6AXuALBMyO8aczZWse4DabFoL9PkazHJ4AJasKoZZ_WpIhVj_GfeKjt8yC1beEwdaweFX8LmDEPB_D093dYNH2Yw5_0F1npVYJf45WhPFWec19k9Wjx9N36JJeG3sSiRlGEpOd5eFv9qphj33fm6FBkyGXwYXMQsB_HrxUAMe3omM9LNodB6SSJQLJLXNPkgUxDmPTcBCDxta3Q2ZyF60NgLX-5mwSO-bvgP0ORPg9Y8sUZII53D2f0FBrAHZr2xECyIdpsdSkz_xuEwo")'></div>
-                  <div class="flex-1">
-                    <p class="font-semibold text-gray-900">Olivia Chen</p>
-                    <p class="text-sm text-gray-500">98% Engagement</p>
-                  </div>
-                  <div class="text-right">
-                    <span class="font-bold text-green-600 text-lg">#1 🥇</span>
-                  </div>
-                </div>
-
-                <!-- 🥈 Student #2 -->
-                <div class="flex items-center gap-4 bg-gray-50 hover:bg-gray-100 rounded-xl p-3 transition-all duration-200 shadow-sm hover:shadow-md">
-                  <div class="w-12 h-12 rounded-full bg-cover bg-center ring-2 ring-blue-500"
-                       style='background-image: url("https://lh3.googleusercontent.com/aida-public/AB6AXuALBMyO8aczZWse4DabFoL9PkazHJ4AJasKoZZ_WpIhVj_GfeKjt8yC1beEwdaweFX8LmDEPB_D093dYNH2Yw5_0F1npVYJf45WhPFWec19k9Wjx9N36JJeG3sSiRlGEpOd5eFv9qphj33fm6FBkyGXwYXMQsB_HrxUAMe3omM9LNodB6SSJQLJLXNPkgUxDmPTcBCDxta3Q2ZyF60NgLX-5mwSO-bvgP0ORPg9Y8sUZII53D2f0FBrAHZr2xECyIdpsdSkz_xuEwo")'></div>
-                  <div class="flex-1">
-                    <p class="font-semibold text-gray-900">Benjamin Carter</p>
-                    <p class="text-sm text-gray-500">95% Engagement</p>
-                  </div>
-                  <div class="text-right">
-                    <span class="font-bold text-blue-600 text-lg">#2 🥈</span>
-                  </div>
-                </div>
-
-                <!-- 🥉 Student #3 -->
-                <div class="flex items-center gap-4 bg-gray-50 hover:bg-gray-100 rounded-xl p-3 transition-all duration-200 shadow-sm hover:shadow-md">
-                  <div class="w-12 h-12 rounded-full bg-cover bg-center ring-2 ring-yellow-500"
-                       style='background-image: url("https://lh3.googleusercontent.com/aida-public/AB6AXuALBMyO8aczZWse4DabFoL9PkazHJ4AJasKoZZ_WpIhVj_GfeKjt8yC1beEwdaweFX8LmDEPB_D093dYNH2Yw5_0F1npVYJf45WhPFWec19k9Wjx9N36JJeG3sSiRlGEpOd5eFv9qphj33fm6FBkyGXwYXMQsB_HrxUAMe3omM9LNodB6SSJQLJLXNPkgUxDmPTcBCDxta3Q2ZyF60NgLX-5mwSO-bvgP0ORPg9Y8sUZII53D2f0FBrAHZr2xECyIdpsdSkz_xuEwo")'></div>
-                  <div class="flex-1">
-                    <p class="font-semibold text-gray-900">Aisha Khan</p>
-                    <p class="text-sm text-gray-500">92% Engagement</p>
-                  </div>
-                  <div class="text-right">
-                    <span class="font-bold text-yellow-600 text-lg">#3 🥉</span>
-                  </div>
-                </div>
-              </div>
-            </section>
+          <div id="pendingEnrollmentEmpty" class="hidden text-sm text-green-700 bg-green-50 border border-green-200 rounded-lg p-3">
+            All students in your assigned classes already have face enrollment.
           </div>
-        </aside>
-      </div>
+
+          <div id="pendingEnrollmentError" class="hidden text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg p-3"></div>
+
+          <div class="overflow-x-auto">
+            <table class="min-w-full text-sm border border-gray-200 rounded-lg overflow-hidden">
+              <thead class="bg-gray-50">
+                <tr>
+                  <th class="px-4 py-3 text-left font-semibold text-gray-700">Student</th>
+                  <th class="px-4 py-3 text-left font-semibold text-gray-700">Student ID</th>
+                  <th class="px-4 py-3 text-left font-semibold text-gray-700">College</th>
+                  <th class="px-4 py-3 text-left font-semibold text-gray-700">Department / Course</th>
+                  <th class="px-4 py-3 text-left font-semibold text-gray-700">Grade</th>
+                  <th class="px-4 py-3 text-left font-semibold text-gray-700">Section / Strand</th>
+                  <th class="px-4 py-3 text-left font-semibold text-gray-700">Action</th>
+                </tr>
+              </thead>
+              <tbody id="pendingEnrollmentTableBody" class="divide-y divide-gray-200">
+                <tr>
+                  <td colspan="7" class="px-4 py-4 text-center text-gray-500">Loading pending students...</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- Dashboard Panels Wrapper -->
+   
+
+
+
+      
     </section>
 
 <!-- Live Monitoring Panel -->
 <section id="live" class="panel hidden p-6">
   <header class="mb-6">
-    <h2 class="text-2xl font-bold">🎥 There is nothing in here</h2>
+    <h2 class="text-2xl font-bold">🎥 Live Monitoring</h2>
   </header>
+
+  <div class="bg-white rounded-xl shadow-md border border-slate-200 p-6 max-w-3xl">
+    <p class="text-slate-700 mb-4">
+      Open the live monitoring workspace to detect hand raises in real time, show the first-raiser overlay,
+      and quickly award points with voice commands.
+    </p>
+
+    <div class="flex flex-wrap items-center gap-3">
+      <button id="openLiveMonitoringBtn" class="px-5 py-2.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors font-medium">
+        Open Live Monitoring
+      </button>
+      <span class="text-sm text-slate-500">Tip: Allow camera and microphone permissions for best performance.</span>
+    </div>
+  </div>
 </section>
     <!-- Reports Panel -->
     <section id="reports" class="panel hidden p-6">
@@ -459,10 +401,14 @@
         <h2 class="text-2xl font-bold text-gray-900 mb-4">
           Student Performance Overview
         </h2>
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+        <button id="score-attendance" type="button" class="mb-4 px-4 py-2 rounded-lg bg-indigo-600 text-white text-sm font-medium hover:bg-indigo-700 transition-colors">
+          Score and Attendance Table
+        </button>
+        <div class="max-h-[34rem] overflow-y-auto pr-2">
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {% for student in raw_student %}
             <div 
-              class="student-card bg-white rounded-2xl shadow-md border border-slate-200 overflow-hidden flex flex-col items-center p-5 text-center transition-transform transform hover:scale-105"
+              class="student-card bg-white rounded-2xl border border-slate-200 overflow-hidden flex flex-col transition-all duration-200 hover:shadow-md hover:border-slate-300"
               data-attendance="{{ student.attendance or 0 }}"
               data-score="{{ student.average_score or 0 }}"
               data-grade="{{ student.grade_level }}"
@@ -476,72 +422,91 @@
               data-absent_count="{{ student.absent_count or 0 }}"
               data-late_count="{{ student.late_count or 0 }}"
               data-present_count="{{ student.present_count or 0 }}"
+              data-excused_count="{{ student.excused_count or 0 }}"
               data-name="{{ student.first_name }}{% if student.middle_initial %} {{ student.middle_initial }}.{% endif %} {{ student.last_name }}"
               data-student-name="{{ student.first_name }} {{ student.last_name }}"
             >
-              <!-- Student Photo or Fallback Initials -->
-              {% if student.image %}
-                <img src="{{ url_for('static', filename='uploads/' ~ student.image) }}" 
-                    alt="Student Photo"
-                    class="w-24 h-24 rounded-full object-cover mb-4 ring-2 ring-slate-200">
-              {% else %}
-                <div class="w-24 h-24 rounded-full bg-gray-200 flex items-center justify-center text-gray-600 font-bold text-2xl mb-4 ring-2 ring-slate-200">
-                  {{ student.first_name[0] }}
+              <!-- HEADER: Student Identity -->
+              <div class="flex items-center justify-between gap-3 p-4 pb-3">
+                <div class="flex items-center gap-3 min-w-0">
+                  <!-- Profile Photo -->
+                  <div class="flex-shrink-0">
+                    {% if student.image %}
+                      <img src="{{ url_for('static', filename='uploads/' ~ student.image) }}" 
+                          alt="Student Photo"
+                          class="w-12 h-12 rounded-2xl object-cover ring-2 ring-slate-100">
+                    {% else %}
+                      <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-slate-300 to-slate-400 flex items-center justify-center text-white font-bold text-sm ring-2 ring-slate-100">
+                        {{ student.first_name[0] }}
+                      </div>
+                    {% endif %}
+                  </div>
+                  
+                  <!-- Name & ID -->
+                  <div class="min-w-0 flex-1">
+                    <h4 class="text-sm font-bold text-slate-900 leading-tight truncate">
+                      {{ student.first_name }}
+                      {% if student.middle_initial %} {{ student.middle_initial }}.{% endif %}
+                      {{ student.last_name }}
+                    </h4>
+                    <p class="text-xs text-slate-500 mt-0.5">ID: {{ student.student_id or "N/A" }}</p>
+                  </div>
                 </div>
-              {% endif %}
 
-              <!-- Student Name -->
-              <h4 class="text-lg font-semibold text-slate-800">
-                {{ student.first_name }}
-                {% if student.middle_initial %} {{ student.middle_initial }}.{% endif %}
-                {{ student.last_name }}
-              </h4>
-
-              <!-- Student ID and Class Info -->
-              <p class="text-sm text-slate-500 mt-1">ID: {{ student.student_id or "N/A" }}</p>
-              <p class="text-sm text-slate-500">Grade {{ student.grade_level }} - Section {{ student.section or "N/A" }}</p>
-
-              <!-- Stats Badges -->
-              <div class="flex gap-2 mt-3">
-                <span class="px-3 py-1 rounded-full bg-green-100 text-green-800 text-xs font-medium">
-                  Attendance: {{ student.attendance or "N/A" }}%
-                </span>
-                <span class="px-3 py-1 rounded-full bg-blue-100 text-blue-800 text-xs font-medium">
-                  Avg Score: {{ student.average_score or "N/A" }}%
-                </span>
-              </div>
-
-              <!-- Status Badges (System Preferences) -->
-              {% if student.flags %}
-              <div class="flex flex-wrap gap-2 mt-3 justify-center">
-                {% for flag in student.flags %}
-                <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium
-                             {% if flag.color == 'red' %}bg-red-100 text-red-800
-                             {% elif flag.color == 'yellow' %}bg-yellow-100 text-yellow-800
-                             {% elif flag.color == 'green' %}bg-green-100 text-green-800
-                             {% else %}bg-gray-100 text-gray-800{% endif %}"
-                      title="{{ flag.message }}">
-                  <span class="mr-1">{{ flag.icon }}</span>
-                  {{ flag.type|title }}
-                </span>
-                {% endfor %}
-              </div>
-              {% endif %}
-
-              <!-- Action Buttons -->
-              <div class="mt-4 flex gap-3">
                 <!-- View Button -->
-                <button class="view-btn flex items-center justify-center w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 shadow-sm" title="View">
-                  <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <button
+                  class="view-btn flex items-center justify-center w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 transition-colors flex-shrink-0{% if student.average_score is none or student.average_score == 'N/A' or student.attendance is none or student.attendance == 'N/A' %} opacity-50 cursor-not-allowed{% endif %}"
+                  title="View Details"
+                  {% if student.average_score is none or student.average_score == 'N/A' or student.attendance is none or student.attendance == 'N/A' %} disabled aria-disabled="true" {% endif %}
+                >
+                  <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.477 0 8.268 2.943 9.542 7-1.274 4.057-5.065 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
                   </svg>
                 </button>
               </div>
+
+              <!-- BODY: Academic Background -->
+              <div class="px-4 pb-3 space-y-1.5 border-t border-slate-100">
+                <p class="text-xs text-slate-600">
+                  <span class="font-semibold text-slate-700">DEPT:</span>
+                  <span class="truncate inline-block max-w-[160px]">{{ student.department or "Computer Engineering" }}</span>
+                </p>
+                <p class="text-xs text-slate-600">
+                  <span class="font-semibold text-slate-700">COLLEGE:</span>
+                  <span class="truncate inline-block max-w-[160px]">{{ student.college or "College of Engineering" }}</span>
+                </p>
+                <p class="text-xs text-slate-600">
+                  <span class="font-semibold text-slate-700">LEVEL:</span>
+                  {{ student.grade_level }} 
+                  <span class="text-slate-500">{{ student.section or "N/A" }}</span>
+                </p>
+              </div>
+
+              <!-- FOOTER: Performance Metrics & Flags -->
+              <div class="bg-slate-50/50 px-4 py-3 space-y-3 mt-auto">
+                <!-- Metric Mini-Cards -->
+                <div class="grid grid-cols-2 gap-2">
+                  <!-- Attendance Mini-Card -->
+                  <div class="bg-gradient-to-br from-green-50 to-emerald-50 rounded-lg p-2.5 border border-green-100/50 text-center">
+                    <p class="text-base font-bold text-green-700">{{ student.attendance or "0" }}<span class="text-xs">%</span></p>
+                    <p class="text-[10px] text-green-600 font-medium mt-0.5">Attendance</p>
+                  </div>
+                  
+                  <!-- Average Score Mini-Card -->
+                  <div class="bg-gradient-to-br from-blue-50 to-indigo-50 rounded-lg p-2.5 border border-blue-100/50 text-center">
+                    <p class="text-base font-bold text-blue-700">{{ student.average_score or "0" }}<span class="text-xs">%</span></p>
+                    <p class="text-[10px] text-blue-600 font-medium mt-0.5">Avg Score</p>
+                  </div>
+                </div>
+
+                
+              </div>
             </div>
           {% else %}
             <p class="col-span-full text-center text-gray-500">⚠ No students found.</p>
           {% endfor %}
+        </div>
         </div>
       </section>
 
@@ -756,6 +721,56 @@
     </section>
   </main>
 
+  <!-- Score and Attendance Modal -->
+  <div id="scoreAttendanceModal" class="modal fixed inset-0 bg-black/40 hidden items-center justify-center z-50 p-4">
+    <div class="bg-white rounded-2xl shadow-xl w-full max-w-6xl p-6 relative">
+      <button id="closeScoreAttendanceModal" class="absolute top-4 right-4 text-gray-500 hover:text-gray-700 transition-colors" type="button">
+        <span class="material-symbols-outlined text-2xl">close</span>
+      </button>
+
+      <div class="mb-5">
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div>
+            <h3 id="scoreAttendanceModalTitle" class="text-2xl font-bold text-gray-900">Score and Attendance Summary</h3>
+            <p class="text-gray-600">Student score, current-subject total score, and attendance counts (Present, Late, Excused, Absent).</p>
+          </div>
+          <button
+            id="exportScoreAttendanceCsvBtn"
+            type="button"
+            class="px-4 py-2 rounded-lg bg-emerald-600 text-white text-sm font-medium hover:bg-emerald-700 transition-colors"
+          >
+            Export to Excel (CSV)
+          </button>
+        </div>
+      </div>
+
+      <div class="border border-gray-200 rounded-lg overflow-hidden">
+        <div class="overflow-x-auto max-h-[65vh]">
+          <table class="min-w-full divide-y divide-gray-200">
+            <thead class="bg-gray-50 sticky top-0">
+              <tr>
+                <th class="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">#</th>
+                <th class="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">Student ID</th>
+                <th class="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">Name</th>
+                <th class="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">Avg Score</th>
+                <th class="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">Current Subject Total</th>
+                <th class="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">Present</th>
+                <th class="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">Late</th>
+                <th class="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">Excused</th>
+                <th class="px-4 py-3 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">Absent</th>
+              </tr>
+            </thead>
+            <tbody id="scoreAttendanceModalBody" class="bg-white divide-y divide-gray-200">
+              <tr>
+                <td colspan="9" class="px-4 py-8 text-center text-gray-500 text-sm">Click "Score and Attendance Table" to load records.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Attendance Modal -->
   <div id="attendanceModal" class="fixed inset-0 bg-black/40 flex items-center justify-center z-50 hidden">
     <div class="bg-white rounded-2xl shadow-xl w-full max-w-7xl mx-4 p-6 relative">
@@ -824,6 +839,21 @@
     </div>
   </div>
 
+  <!-- Face Enrollment Terms Modal (Teacher Dashboard) -->
+  <div id="teacherFaceTermsModal" class="fixed inset-0 bg-black bg-opacity-50 hidden items-center justify-center z-50 p-4">
+    <div class="bg-white rounded-xl shadow-xl w-full max-w-lg p-6">
+      <h3 class="text-lg font-bold text-gray-900 mb-3">Terms & Conditions - Face Enrollment</h3>
+      <p class="text-sm text-gray-700 mb-4">
+        By continuing, you confirm that this student's guardian/student has consented to biometric capture for school attendance and authorized identification.
+        The data is stored for educational system use only.
+      </p>
+      <div class="flex items-center justify-end gap-3">
+        <button id="teacherTermsDecline" class="px-4 py-2 rounded-lg bg-gray-200 hover:bg-gray-300 text-gray-800">Decline</button>
+        <button id="teacherTermsAccept" class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white">Accept & Continue</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Points Modal -->
   <div id="points-modal" class="hidden fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
     <div class="bg-white rounded-lg p-6 w-full max-w-md shadow-lg flex flex-col gap-4">
@@ -851,7 +881,7 @@
           <img src="" alt="Student Photo" class="modal-student-photo w-20 h-20 rounded-full object-cover ring-2 ring-white shadow-md">
           <div>
             <h3 class="modal-student-name text-2xl font-semibold">Student Name</h3>
-            <p class="modal-student-class text-sm text-blue-100">Grade X - Section Y</p>
+            <p class="modal-student-class text-sm text-blue-100">College - Department | Level X - Y</p>
             <p class="modal-student-id text-sm text-blue-200">Student ID: <span id="modalStudentId">#00000</span></p>
             <p class="modal-student-email text-sm text-blue-200 hidden" id="modalStudentEmail"></p>
           </div>
@@ -1014,10 +1044,10 @@
 </div>
 
   <!-- Settings Modal -->
-  <div id="settingsModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/50 backdrop-blur-sm">
-    <div class="bg-white rounded-2xl shadow-2xl w-full max-w-2xl mx-4 overflow-hidden">
+  <div id="settingsModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/50 backdrop-blur-sm overflow-y-auto p-4 sm:p-6">
+    <div class="bg-white rounded-2xl shadow-2xl w-full max-w-2xl mx-4 overflow-hidden max-h-[90vh] flex flex-col">
       <!-- Modal Header -->
-      <div class="bg-gradient-to-r from-blue-600 to-purple-600 px-6 py-5 flex items-center justify-between">
+      <div class="bg-gradient-to-r from-blue-600 to-purple-600 px-6 py-5 flex items-center justify-between shrink-0">
         <div class="flex items-center gap-3">
           <span class="material-symbols-outlined text-white text-3xl">settings</span>
           <h3 class="text-2xl font-semibold text-white">Formula Settings</h3>
@@ -1030,75 +1060,165 @@
       </div>
 
       <!-- Modal Body -->
-      <div class="p-6 space-y-6">
+      <div class="p-6 space-y-6 overflow-y-auto">
         <!-- Info Section -->
         <div class="bg-blue-50 border-l-4 border-blue-500 p-4 rounded">
           <p class="text-sm text-gray-700">
-            <strong>📐 Customize Average Score Formula:</strong><br>
-            Adjust how student averages are calculated by setting the weights for scores and attendance. 
-            The total must equal 100%.
+            <strong>📐 Customize Separate Computations:</strong><br>
+            Define independent formulas for recitation grade and attendance grade.
+            These formulas are saved per teacher.
           </p>
         </div>
 
         <!-- Current Formula Display -->
         <div class="bg-gray-50 p-4 rounded-lg">
-          <h4 class="font-semibold text-gray-700 mb-2">Current Formula:</h4>
-          <div class="font-mono text-lg text-center p-3 bg-white rounded border-2 border-gray-200">
-            Average = (<span id="currentScoreWeight" class="text-blue-600 font-bold">70</span>% × Scores) + 
-                     (<span id="currentAttendanceWeight" class="text-green-600 font-bold">30</span>% × Attendance)
+          <h4 class="font-semibold text-gray-700 mb-2">Current Formulas:</h4>
+          <div class="space-y-2 font-mono text-sm p-3 bg-white rounded border-2 border-gray-200">
+            <div>
+              <span class="font-semibold text-blue-700">Recitation:</span>
+              <span id="currentRecitationFormula">raw_average</span>
+            </div>
+            <div>
+              <span class="font-semibold text-green-700">Attendance:</span>
+              <span id="currentAttendanceFormula">(present_count + 0.5 * late_count) / max(total_days, 1) * 100</span>
+            </div>
           </div>
         </div>
 
-        <!-- Weight Sliders -->
+        <!-- Formula Editors -->
         <div class="space-y-4">
-          <!-- Score Weight -->
           <div class="space-y-2">
-            <div class="flex justify-between items-center">
-              <label class="font-medium text-gray-700 flex items-center gap-2">
-                <span class="text-blue-600">📚</span>
-                Score Weight
-              </label>
-              <span id="scoreWeightValue" class="text-lg font-bold text-blue-600">70%</span>
+            <label for="recitationFormulaInput" class="font-medium text-gray-700 flex items-center gap-2">
+              <span class="text-blue-600">📚</span>
+              Recitation Formula
+            </label>
+            <textarea
+              id="recitationFormulaInput"
+              rows="2"
+              class="w-full p-3 border border-blue-200 rounded-lg font-mono text-sm focus:ring-2 focus:ring-blue-400 focus:border-blue-400"
+              placeholder="Example: raw_average"
+            ></textarea>
+            <p class="text-xs text-gray-500">Available variables: <span class="font-mono">raw_average</span>, <span class="font-mono">total_points</span>, <span class="font-mono">score_entries</span>, <span class="font-mono">subject_count</span></p>
+          </div>
+
+          <div class="space-y-2">
+            <label for="attendanceFormulaInput" class="font-medium text-gray-700 flex items-center gap-2">
+              <span class="text-green-600">✓</span>
+              Attendance Formula
+            </label>
+            <textarea
+              id="attendanceFormulaInput"
+              rows="2"
+              class="w-full p-3 border border-green-200 rounded-lg font-mono text-sm focus:ring-2 focus:ring-green-400 focus:border-green-400"
+              placeholder="Example: attendance_rate"
+            ></textarea>
+            <p class="text-xs text-gray-500">Available variables: <span class="font-mono">attendance_rate</span>, <span class="font-mono">present_count</span>, <span class="font-mono">late_count</span>, <span class="font-mono">absent_count</span>, <span class="font-mono">total_days</span></p>
+            <p class="text-xs text-gray-500">Allowed functions: <span class="font-mono">min()</span>, <span class="font-mono">max()</span>, <span class="font-mono">round()</span>, <span class="font-mono">abs()</span></p>
+          </div>
+
+          <div class="bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs text-slate-600">
+            <p class="font-semibold mb-1">Examples:</p>
+            <p class="font-mono">Recitation: raw_average</p>
+            <p class="font-mono">Attendance: (present_count + 0.5 * late_count) / max(total_days, 1) * 100</p>
+            <p class="font-mono">Attendance: attendance_rate - (late_count * 1.5)</p>
+          </div>
+        </div>
+
+        <!-- Test Formula Mini Calculator -->
+        <div class="border-t pt-4 space-y-4">
+          <div class="flex items-center justify-between">
+            <h4 class="font-semibold text-gray-700">Test Formula (Preview Before Save)</h4>
+            <button id="testFormulaBtn" type="button" class="px-3 py-1.5 text-sm bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition">
+              Test Formula
+            </button>
+          </div>
+
+          <div class="flex flex-wrap gap-2">
+            <button type="button" class="test-profile-btn px-3 py-1.5 text-xs border rounded-lg hover:bg-gray-50 transition" data-profile="high">
+              High Performer
+            </button>
+            <button type="button" class="test-profile-btn px-3 py-1.5 text-xs border rounded-lg hover:bg-gray-50 transition" data-profile="average">
+              Average Student
+            </button>
+            <button type="button" class="test-profile-btn px-3 py-1.5 text-xs border rounded-lg hover:bg-gray-50 transition" data-profile="risk">
+              At Risk Student
+            </button>
+          </div>
+
+          <div class="bg-amber-50 border border-amber-200 rounded-lg p-3 space-y-3">
+            <h5 class="text-sm font-semibold text-amber-800">Custom Test Scenarios</h5>
+            <div class="flex flex-col sm:flex-row gap-2">
+              <input
+                id="customProfileName"
+                type="text"
+                maxlength="40"
+                placeholder="Scenario name (e.g., Quiz-heavy class)"
+                class="flex-1 px-3 py-2 border border-amber-300 rounded-lg text-sm"
+              >
+              <button id="saveCustomProfileBtn" type="button" class="px-3 py-2 text-sm bg-amber-600 text-white rounded-lg hover:bg-amber-700 transition">
+                Save Current Inputs
+              </button>
             </div>
-            <input 
-              type="range" 
-              id="scoreWeightSlider" 
-              min="0" 
-              max="100" 
-              value="70" 
-              step="5"
-              class="w-full h-3 bg-gray-200 rounded-lg appearance-none cursor-pointer accent-blue-600"
-            >
-            <div class="flex justify-between text-xs text-gray-500">
-              <span>0%</span>
-              <span>50%</span>
-              <span>100%</span>
+            <p class="text-xs text-amber-700">Saved scenarios are stored in this browser for quick reuse.</p>
+            <div id="customProfilesList" class="space-y-2"></div>
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div class="bg-blue-50 border border-blue-100 rounded-lg p-3">
+              <h5 class="text-sm font-semibold text-blue-800 mb-3">Recitation Variables</h5>
+              <div class="grid grid-cols-2 gap-3 text-sm">
+                <label class="flex flex-col gap-1">
+                  <span class="text-gray-600">raw_average</span>
+                  <input id="testRawAverage" type="number" value="85" step="0.01" class="px-2 py-1 border rounded">
+                </label>
+                <label class="flex flex-col gap-1">
+                  <span class="text-gray-600">total_points</span>
+                  <input id="testTotalPoints" type="number" value="340" step="0.01" class="px-2 py-1 border rounded">
+                </label>
+                <label class="flex flex-col gap-1">
+                  <span class="text-gray-600">score_entries</span>
+                  <input id="testScoreEntries" type="number" value="4" step="1" class="px-2 py-1 border rounded">
+                </label>
+                <label class="flex flex-col gap-1">
+                  <span class="text-gray-600">subject_count</span>
+                  <input id="testSubjectCount" type="number" value="4" step="1" class="px-2 py-1 border rounded">
+                </label>
+              </div>
+            </div>
+
+            <div class="bg-green-50 border border-green-100 rounded-lg p-3">
+              <h5 class="text-sm font-semibold text-green-800 mb-3">Attendance Variables</h5>
+              <div class="grid grid-cols-2 gap-3 text-sm">
+                <label class="flex flex-col gap-1">
+                  <span class="text-gray-600">attendance_rate</span>
+                  <input id="testAttendanceRate" type="number" value="90" step="0.01" class="px-2 py-1 border rounded">
+                </label>
+                <label class="flex flex-col gap-1">
+                  <span class="text-gray-600">present_count</span>
+                  <input id="testPresentCount" type="number" value="18" step="1" class="px-2 py-1 border rounded">
+                </label>
+                <label class="flex flex-col gap-1">
+                  <span class="text-gray-600">late_count</span>
+                  <input id="testLateCount" type="number" value="2" step="1" class="px-2 py-1 border rounded">
+                </label>
+                <label class="flex flex-col gap-1">
+                  <span class="text-gray-600">absent_count</span>
+                  <input id="testAbsentCount" type="number" value="1" step="1" class="px-2 py-1 border rounded">
+                </label>
+                <label class="flex flex-col gap-1 col-span-2">
+                  <span class="text-gray-600">total_days</span>
+                  <input id="testTotalDays" type="number" value="21" step="1" class="px-2 py-1 border rounded">
+                </label>
+              </div>
             </div>
           </div>
 
-          <!-- Attendance Weight -->
-          <div class="space-y-2">
-            <div class="flex justify-between items-center">
-              <label class="font-medium text-gray-700 flex items-center gap-2">
-                <span class="text-green-600">✓</span>
-                Attendance Weight
-              </label>
-              <span id="attendanceWeightValue" class="text-lg font-bold text-green-600">30%</span>
+          <div class="bg-white border rounded-lg p-3">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+              <p class="font-medium text-blue-700">Recitation Result: <span id="recitationTestOutput" class="font-bold text-gray-900">-</span></p>
+              <p class="font-medium text-green-700">Attendance Result: <span id="attendanceTestOutput" class="font-bold text-gray-900">-</span></p>
             </div>
-            <input 
-              type="range" 
-              id="attendanceWeightSlider" 
-              min="0" 
-              max="100" 
-              value="30" 
-              step="5"
-              class="w-full h-3 bg-gray-200 rounded-lg appearance-none cursor-pointer accent-green-600"
-            >
-            <div class="flex justify-between text-xs text-gray-500">
-              <span>0%</span>
-              <span>50%</span>
-              <span>100%</span>
-            </div>
+            <p id="formulaTestMessage" class="text-xs text-gray-500 mt-2">Click "Test Formula" to preview computed outputs.</p>
           </div>
         </div>
 
@@ -1107,28 +1227,28 @@
           <p class="text-sm font-medium"></p>
         </div>
 
-        <!-- Quick Presets -->
+        <!-- Formula Presets -->
         <div class="border-t pt-4">
-          <h4 class="font-semibold text-gray-700 mb-3">Quick Presets:</h4>
-          <div class="grid grid-cols-3 gap-3">
-            <button class="preset-btn px-3 py-2 border-2 rounded-lg hover:bg-gray-50 transition" data-score="70" data-attendance="30">
+          <h4 class="font-semibold text-gray-700 mb-3">Formula Presets:</h4>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <button class="formula-preset-btn px-3 py-2 border-2 rounded-lg hover:bg-gray-50 transition text-left" data-recitation="raw_average" data-attendance="attendance_rate">
+              <div class="text-xs text-gray-600 mb-1">Simple</div>
+              <div class="text-sm font-bold">Raw Averages</div>
+            </button>
+            <button class="formula-preset-btn px-3 py-2 border-2 rounded-lg hover:bg-gray-50 transition text-left" data-recitation="(raw_average * 0.9) + min(score_entries, 10)" data-attendance="(present_count + 0.5 * late_count) / max(total_days, 1) * 100">
               <div class="text-xs text-gray-600 mb-1">Balanced</div>
-              <div class="text-sm font-bold">70/30</div>
+              <div class="text-sm font-bold">Participation Aware</div>
             </button>
-            <button class="preset-btn px-3 py-2 border-2 rounded-lg hover:bg-gray-50 transition" data-score="80" data-attendance="20">
-              <div class="text-xs text-gray-600 mb-1">Score Focus</div>
-              <div class="text-sm font-bold">80/20</div>
-            </button>
-            <button class="preset-btn px-3 py-2 border-2 rounded-lg hover:bg-gray-50 transition" data-score="60" data-attendance="40">
-              <div class="text-xs text-gray-600 mb-1">Attendance Focus</div>
-              <div class="text-sm font-bold">60/40</div>
+            <button class="formula-preset-btn px-3 py-2 border-2 rounded-lg hover:bg-gray-50 transition text-left" data-recitation="raw_average + min(subject_count, 5)" data-attendance="attendance_rate - (late_count * 1.5)">
+              <div class="text-xs text-gray-600 mb-1">Strict Attendance</div>
+              <div class="text-sm font-bold">Late Penalty</div>
             </button>
           </div>
         </div>
       </div>
 
       <!-- Modal Footer -->
-      <div class="bg-gray-50 px-6 py-4 flex justify-between items-center">
+      <div class="bg-gray-50 px-6 py-4 flex justify-between items-center shrink-0">
         <button id="resetSettingsBtn" class="px-4 py-2 text-gray-600 hover:text-gray-800 font-medium transition">
           Reset to Default
         </button>
@@ -1148,6 +1268,38 @@
   </div>
 
 
+  <script>
+    document.addEventListener('DOMContentLoaded', function () {
+      function isMissing(val) {
+        if (val === undefined || val === null) return true;
+        var s = String(val).trim();
+        return s === '' || s.toUpperCase() === 'N/A' || s.toUpperCase() === 'NONE' || s.toUpperCase() === 'NULL';
+      }
+
+      document.querySelectorAll('.student-card').forEach(function (card) {
+        var btn = card.querySelector('.view-btn');
+        if (!btn) return;
+        var attendance = card.dataset.attendance;
+        var score = card.dataset.score;
+        if (isMissing(attendance) || isMissing(score)) {
+          btn.classList.add('opacity-50', 'cursor-not-allowed');
+          btn.setAttribute('disabled', '');
+          btn.setAttribute('aria-disabled', 'true');
+          btn.title = (btn.title || 'View Details') + ' (disabled: missing score/attendance)';
+        }
+      });
+
+      // Prevent any click handlers from running on disabled view buttons
+      document.addEventListener('click', function (e) {
+        var btn = e.target.closest('.view-btn');
+        if (!btn) return;
+        if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        }
+      }, true);
+    });
+  </script>
   <!-- Chart.js library -->
   <script src="https://cdn.jsdelivr.net/npm/chart.js" defer></script>
   <!-- JS -->
@@ -1168,6 +1320,7 @@
     <script src="{{ url_for('static', filename='js/dashboard/face_recognize.js') }}?v=2.0"></script>
     <script src="{{ url_for('static', filename='js/dashboard/Monitoring-recognize.js') }}?v=2.0"></script>
     <script src="{{ url_for('static', filename='js/dashboard/settings.js') }}?v=2.0"></script>
+    <script src="{{ url_for('static', filename='js/dashboard/pending-face-enrollment.js') }}?v=1.0"></script>
     
     <!-- Virtual Keyboard JS -->
     <script src="{{ url_for('static', filename='js/virtual-keyboard.js') }}"></script>

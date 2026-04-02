@@ -6,9 +6,12 @@ function initCharts() {
     populateSectionDropdown();
 }
 
-async function fillCharts(section = "", startDate = "", endDate = "") {
+async function fillCharts(section = "", startDate = "", endDate = "", college = "", department = "", grade = "") {
     try {
         const params = new URLSearchParams();
+        if (college) params.append("college", college);
+        if (department) params.append("department", department);
+        if (grade) params.append("grade", grade);
         if (section) params.append("section", section);
         if (startDate) params.append("sdate", startDate);
         if (endDate) params.append("edate", endDate);
@@ -260,14 +263,32 @@ function populateSectionDropdown() {
 
     const assignedClasses = JSON.parse(container.dataset.assignedClasses || "[]");
 
-    sectionSelect.innerHTML = '<option value="">Choose Section</option>';
+    sectionSelect.innerHTML = '<option value="">Choose Class</option>';
 
-    const sections = [...new Set(assignedClasses.map(cls => cls.section))];
+    const scopes = [];
+    const seen = new Set();
+    assignedClasses.forEach((cls) => {
+        const scope = {
+            college: cls.college || cls.college_level || "",
+            department: cls.department || cls.department_level || "",
+            grade: cls.grade || cls.grade_level || cls.class_Level || "",
+            section: cls.section || cls.section_level || cls.section_Level || "",
+        };
+        if (!scope.section) return;
+        const key = `${scope.college}||${scope.department}||${scope.grade}||${scope.section}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        scopes.push(scope);
+    });
 
-    sections.forEach(section => {
+    scopes.forEach((scope) => {
         const option = document.createElement("option");
-        option.value = section;
-        option.textContent = section;
+        option.value = `${scope.college}||${scope.department}||${scope.grade}||${scope.section}`;
+        option.dataset.college = scope.college;
+        option.dataset.department = scope.department;
+        option.dataset.grade = scope.grade;
+        option.dataset.section = scope.section;
+        option.textContent = `${scope.college ? `${scope.college} | ` : ""}${scope.department ? `${scope.department} | ` : ""}Level ${scope.grade || "?"} - ${scope.section}`;
         sectionSelect.appendChild(option);
     });
 
@@ -326,12 +347,17 @@ function populateSectionDropdown() {
 
     // Update charts
     async function updateCharts() {
-        const selectedSection = sectionSelect.value;
-        
-        if (!selectedSection) {
-            showValidation("⚠️ Please select a section first.");
+        const selectedOption = sectionSelect.options[sectionSelect.selectedIndex];
+
+        if (!selectedOption || !selectedOption.value) {
+            showValidation("⚠️ Please select a class first.");
             return;
         }
+
+        const selectedCollege = selectedOption.dataset.college || "";
+        const selectedDepartment = selectedOption.dataset.department || "";
+        const selectedGrade = selectedOption.dataset.grade || "";
+        const selectedSection = selectedOption.dataset.section || "";
 
         // Validate dates before applying
         validateDates();
@@ -340,6 +366,9 @@ function populateSectionDropdown() {
         const endDate = endDateInput.value;
 
         console.log("🔍 Filtering charts for:", {
+            college: selectedCollege,
+            department: selectedDepartment,
+            grade: selectedGrade,
             section: selectedSection,
             start: startDate,
             end: endDate,
@@ -352,7 +381,7 @@ function populateSectionDropdown() {
         }
 
         try {
-            await fillCharts(selectedSection, startDate, endDate);
+            await fillCharts(selectedSection, startDate, endDate, selectedCollege, selectedDepartment, selectedGrade);
         } finally {
             if (applyFilterBtn) {
                 applyFilterBtn.disabled = false;
@@ -409,13 +438,27 @@ function populateSectionDropdown() {
         }
     });
 
+    // Keep reports filter synced with the selected class in the dashboard header.
+    document.getElementById("assignedClassSelect")?.addEventListener("change", () => {
+        const classSelect = document.getElementById("assignedClassSelect");
+        const selectedClassOption = classSelect?.options?.[classSelect.selectedIndex];
+        if (!selectedClassOption || !selectedClassOption.value) return;
+
+        const selectedKey = `${selectedClassOption.dataset.college || ""}||${selectedClassOption.dataset.department || ""}||${selectedClassOption.dataset.grade || ""}||${selectedClassOption.dataset.section || ""}`;
+        const match = [...sectionSelect.options].find((opt) => opt.value === selectedKey);
+        if (match) {
+            sectionSelect.value = selectedKey;
+            updateCharts();
+        }
+    });
+
     // Validate on date input change
     startDateInput.addEventListener("change", validateDates);
     endDateInput.addEventListener("change", validateDates);
 
     // Auto-select first section if available
-    if (sections.length > 0) {
-        sectionSelect.value = sections[0];
+    if (scopes.length > 0) {
+        sectionSelect.value = sectionSelect.options[1]?.value || "";
         updateCharts();
     }
 }
