@@ -393,7 +393,6 @@ def add_teacher():
 # ORIGINAL ROUTES (KEEP ALL YOUR EXISTING FUNCTIONALITY)
 # ============================================================================
 
-@app.route("/")
 @app.route("/send-score-attendance-csv", methods=["POST"])
 def send_score_attendance_csv():
     """Receive CSV content and send as attachment to the current teacher's email."""
@@ -486,6 +485,9 @@ def send_score_attendance_csv():
             return jsonify({"success": False, "message": f"Failed to send email: {str(e)}"}), 500
     except Exception as e:
         return jsonify({"success": False, "message": f"Error: {str(e)}"}), 500
+
+
+@app.route("/")
 def index():
     # Get or create system settings
     system_settings = SystemSettings.query.first()
