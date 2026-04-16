@@ -6,507 +6,14 @@
     <title>Live Recognition - Face Recognition</title>
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-    <link rel="stylesheet" href="styles.css">
-     <link rel="stylesheet" href="{{ url_for('static', filename='Css/face_recognize.css') }}">
-     <link rel="stylesheet" href="{{ url_for('static', filename='Css/face_system/features.css') }}">
+    
+    <!-- Consolidated CSS - All styles in one file -->
+    <link rel="stylesheet" href="{{ url_for('static', filename='Css/face_recognize_consolidated.css') }}">
 
-     <!-- Add this to your HTML head for confetti -->
+    <!-- Add this to your HTML head for confetti -->
 <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.5.1/dist/confetti.browser.min.js"></script>
 
-<style>
-    /* Compact Layout Styles */
-    * { box-sizing: border-box; }
-    
-    body { 
-        margin: 0; 
-        padding: 0; 
-        overflow-x: hidden; 
-        font-family: 'Segoe UI', Tahoma, sans-serif;
-        background: #f5f6fa;
-        color: #1f2937; /* dark gray for improved readability */
-    }
-    
-    /* Fixed Header - 60px */
-    .fixed-header {
-        position: fixed;
-        top: 0;
-        left: 0;
-        right: 0;
-        height: 60px;
-        background: linear-gradient(90deg, #73bde6 0%, #b2e3ff 100%);
-        color: #1f2937; /* dark gray text */
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        padding: 0 1.5rem;
-        box-shadow: 0 2px 10px rgba(0,0,0,0.1);
-        z-index: 1050;
-    }
-    
-    .header-brand {
-        display: flex;
-        align-items: center;
-        gap: 0.5rem;
-        font-size: 1.1rem;
-        font-weight: 600;
-    }
-    
-    .header-actions {
-        display: flex;
-        align-items: center;
-        gap: 0.75rem;
-    }
-    
-    .header-actions .btn {
-        padding: 0.4rem 1rem;
-        font-size: 0.85rem;
-        border: 1px solid rgba(31,41,55,0.08);
-        background: transparent;
-        color: inherit;
-    }
 
-    .custom-back-btn {
-        color: #1f2937;
-        border: 1px solid rgba(31,41,55,0.06);
-        background: transparent;
-    }
-    
-    /* Horizontal Stats Bar */
-    .stats-bar {
-        position: fixed;
-        top: 60px;
-        left: 0;
-        right: 380px;
-        height: 50px;
-        background: white;
-        display: flex;
-        align-items: center;
-        justify-content: space-around;
-        padding: 0 1rem;
-        box-shadow: 0 2px 5px rgba(0,0,0,0.05);
-        z-index: 1040;
-        transition: all 0.3s ease;
-        overflow: hidden;
-    }
-    
-    .side-panel.collapsed ~ .stats-bar {
-        right: 0;
-    }
-    
-    .stats-bar.collapsed {
-        height: 0;
-        padding: 0;
-        box-shadow: none;
-    }
-    
-    .stats-bar-toggle {
-        position: fixed;
-        top: 60px;
-        left: 50%;
-        transform: translateX(-50%);
-        z-index: 1045;
-        background: white;
-        border: 1px solid #e9ecef;
-        border-top: none;
-        border-radius: 0 0 8px 8px;
-        padding: 0.25rem 0.75rem;
-        cursor: pointer;
-        box-shadow: 0 2px 5px rgba(0,0,0,0.1);
-        transition: all 0.3s ease;
-    }
-    
-    .stats-bar-toggle:hover {
-        background: #f8f9fa;
-    }
-    
-    .stats-bar-toggle i {
-        transition: transform 0.3s ease;
-    }
-    
-    .stats-bar.collapsed + .stats-bar-toggle i {
-        transform: rotate(180deg);
-    }
-    
-    .stat-item {
-        display: flex;
-        align-items: center;
-        gap: 0.5rem;
-        padding: 0.5rem 1rem;
-        border-radius: 6px;
-        background: #f8f9fa;
-    }
-
-    .recitation-board {
-        border: 1px solid #e9ecef;
-        border-radius: 10px;
-        background: #ffffff;
-        padding: 0.75rem;
-        max-height: 240px;
-        overflow-y: auto;
-    }
-
-    .recitation-row {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 0.5rem;
-        border-bottom: 1px dashed #e9ecef;
-        padding: 0.45rem 0;
-    }
-
-    .recitation-row:last-child {
-        border-bottom: none;
-    }
-
-    .recitation-points {
-        font-weight: 700;
-        color: #0d6efd;
-        min-width: 56px;
-        text-align: right;
-    }
-    
-    .stat-icon {
-        width: 32px;
-        height: 32px;
-        border-radius: 50%;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        font-size: 0.9rem;
-    }
-    
-    .stat-content h4 {
-        margin: 0;
-        font-size: 1.4rem;
-        font-weight: bold;
-        line-height: 1;
-    }
-    
-    .stat-content p {
-        margin: 0;
-        font-size: 0.7rem;
-        color: #6c757d;
-        line-height: 1;
-    }
-    
-    /* Main Content Area */
-    .main-content {
-        margin-top: 110px;
-        margin-right: 380px;
-        padding: 0.5rem;
-        min-height: calc(100vh - 110px);
-        transition: margin-top 0.3s ease, margin-right 0.3s ease;
-    }
-    
-    .stats-bar.collapsed ~ .main-content {
-        margin-top: 60px;
-    }
-    
-    .side-panel.collapsed ~ .main-content {
-        margin-right: 0;
-    }
-    
-    /* Tabbed Side Panel - 380px */
-    .side-panel {
-        position: fixed;
-        top: 60px;
-        right: 0;
-        width: 380px;
-        height: calc(100vh - 60px);
-        background: white;
-        box-shadow: -2px 0 10px rgba(0,0,0,0.1);
-        display: flex;
-        flex-direction: column;
-        z-index: 1030;
-        transition: transform 0.3s ease;
-    }
-    
-    .side-panel.collapsed {
-        transform: translateX(100%);
-    }
-    
-    .side-panel-toggle {
-        position: fixed;
-        top: 50%;
-        right: 0;
-        transform: translateY(-50%);
-        z-index: 1035;
-        background: white;
-        border: 1px solid #e9ecef;
-        border-right: none;
-        border-radius: 8px 0 0 8px;
-        padding: 1rem 0.5rem;
-        cursor: pointer;
-        box-shadow: -2px 0 10px rgba(0,0,0,0.1);
-        transition: right 0.3s ease;
-        writing-mode: vertical-rl;
-        text-orientation: mixed;
-    }
-    
-    .side-panel.collapsed ~ .side-panel-toggle {
-        right: 0;
-    }
-    
-    .side-panel:not(.collapsed) ~ .side-panel-toggle {
-        right: 380px;
-    }
-    
-    .side-panel-toggle:hover {
-        background: #f8f9fa;
-    }
-    
-    .side-panel-toggle i {
-        transition: transform 0.3s ease;
-        writing-mode: horizontal-tb;
-    }
-    
-    .side-panel.collapsed ~ .side-panel-toggle i {
-        transform: rotate(180deg);
-    }
-    
-    .side-tabs {
-        display: flex;
-        border-bottom: 2px solid #e9ecef;
-        background: #f8f9fa;
-    }
-    
-    .side-tab {
-        flex: 1;
-        padding: 0.75rem 0.5rem;
-        text-align: center;
-        cursor: pointer;
-        border: none;
-        background: transparent;
-        color: #6c757d;
-        font-size: 0.75rem;
-        transition: all 0.3s;
-        position: relative;
-    }
-    
-    .side-tab:hover {
-        background: rgba(102, 126, 234, 0.1);
-    }
-    
-    .side-tab.active {
-        color: #667eea;
-        font-weight: 600;
-    }
-    
-    .side-tab.active::after {
-        content: '';
-        position: absolute;
-        bottom: -2px;
-        left: 0;
-        right: 0;
-        height: 2px;
-        background: #667eea;
-    }
-    
-    .side-tab i {
-        display: block;
-        font-size: 1.1rem;
-        margin-bottom: 0.25rem;
-    }
-    
-    .tab-content-panel {
-        flex: 1;
-        overflow-y: auto;
-        padding: 1rem;
-    }
-    
-    .tab-pane-custom {
-        display: none;
-    }
-    
-    .tab-pane-custom.active {
-        display: block;
-    }
-    
-    /* Compact Form Controls */
-    .compact-switch {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        padding: 0.5rem 0.75rem;
-        background: #f8f9fa;
-        border-radius: 6px;
-        margin-bottom: 0.5rem;
-    }
-    
-    .compact-switch label {
-        margin: 0;
-        font-size: 0.85rem;
-        cursor: pointer;
-    }
-    
-    .compact-form-group {
-        margin-bottom: 0.75rem;
-    }
-    
-    .compact-form-group label {
-        font-size: 0.8rem;
-        font-weight: 600;
-        color: #495057;
-        margin-bottom: 0.25rem;
-        display: block;
-    }
-    
-    /* Mini Face List */
-    .mini-face-item {
-        display: flex;
-        align-items: center;
-        gap: 0.75rem;
-        padding: 0.5rem;
-        background: #f8f9fa;
-        border-radius: 8px;
-        margin-bottom: 0.5rem;
-        transition: all 0.2s;
-    }
-    
-    .mini-face-item:hover {
-        background: #e9ecef;
-        transform: translateX(-3px);
-    }
-    
-    .mini-avatar {
-        width: 40px;
-        height: 40px;
-        border-radius: 50%;
-        background: linear-gradient(135deg, #667eea, #764ba2);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        color: white;
-        font-weight: bold;
-        font-size: 0.9rem;
-        flex-shrink: 0;
-    }
-    
-    .mini-face-info {
-        flex: 1;
-        min-width: 0;
-    }
-    
-    .mini-face-info h6 {
-        margin: 0;
-        font-size: 0.85rem;
-        font-weight: 600;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-    }
-    
-    .mini-face-info p {
-        margin: 0;
-        font-size: 0.7rem;
-        color: #6c757d;
-    }
-    
-    /* Floating Action Button */
-    .fab {
-        position: fixed;
-        bottom: 2rem;
-        right: 400px;
-        width: 56px;
-        height: 56px;
-        border-radius: 50%;
-        background: linear-gradient(135deg, #667eea, #764ba2);
-        color: white;
-        border: none;
-        box-shadow: 0 4px 15px rgba(102, 126, 234, 0.4);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        cursor: pointer;
-        transition: all 0.3s;
-        z-index: 1000;
-    }
-    
-    .side-panel.collapsed ~ .fab {
-        right: 2rem;
-    }
-    
-    .fab:hover {
-        transform: scale(1.1);
-        box-shadow: 0 6px 20px rgba(102, 126, 234, 0.6);
-    }
-    
-    .fab i {
-        font-size: 1.5rem;
-    }
-    
-    /* Quick Actions */
-    .quick-btn {
-        padding: 0.5rem 1rem;
-        border-radius: 6px;
-        border: none;
-        font-size: 0.85rem;
-        cursor: pointer;
-        transition: all 0.2s;
-        display: flex;
-        align-items: center;
-        gap: 0.5rem;
-        justify-content: center;
-    }
-    
-    /* Responsive */
-    @media (max-width: 768px) {
-        .stats-bar {
-            right: 0;
-            flex-wrap: wrap;
-            height: auto;
-            padding: 0.5rem;
-        }
-        
-        .stats-bar.collapsed {
-            height: 0;
-            padding: 0;
-        }
-        
-        .stat-item {
-            flex: 1 1 45%;
-            margin: 0.25rem;
-        }
-        
-        .side-panel {
-            transform: translateX(100%);
-            transition: transform 0.3s ease;
-        }
-        
-        .side-panel.mobile-open {
-            transform: translateX(0);
-        }
-        
-        .side-panel-toggle {
-            display: none;
-        }
-        
-        .main-content {
-            margin-right: 0;
-        }
-        
-        .fab {
-            right: 2rem;
-        }
-    }
-    
-    /* Scrollbar */
-    .tab-content-panel::-webkit-scrollbar {
-        width: 6px;
-    }
-    
-    .tab-content-panel::-webkit-scrollbar-track {
-        background: #f1f1f1;
-    }
-    
-    .tab-content-panel::-webkit-scrollbar-thumb {
-        background: #667eea;
-        border-radius: 3px;
-    }
-</style>
-
-<!-- Virtual Keyboard CSS -->
-<link rel="stylesheet" href="{{ url_for('static', filename='Css/virtual-keyboard.css') }}">
 
 </head>
 <body>
@@ -515,15 +22,16 @@
         <div class="header-brand">
             <i class="fas fa-video"></i>
             <span>Live Face Recognition</span>
+                    <a href="/dashboard" class="btn me-2 custom-back-btn">
+            <i class="fas fa-home me-2"></i>Back
+        </a>
         </div>
         <div class="header-actions">
             <button class="btn btn-sm text-white d-md-none" onclick="toggleSidePanel()">
                 <i class="fas fa-bars"></i>
             </button>
         </div>
-        <a href="/dashboard" class="btn me-2 custom-back-btn">
-            <i class="fas fa-home me-2"></i>Back
-        </a>
+
     </header>
 
     <!-- Horizontal Stats Bar -->
@@ -734,6 +242,11 @@
                     <input class="form-check-input" type="checkbox" id="showHandLandmarks" checked>
                 </div>
 
+                <div class="compact-switch">
+                    <label for="showPoseJoints"><i class="fas fa-skeleton me-1"></i>Pose Joints</label>
+                    <input class="form-check-input" type="checkbox" id="showPoseJoints" checked>
+                </div>
+
                 <div class="compact-form-group mt-2">
                     <label for="faceFollowAggressiveness" class="d-flex justify-content-between align-items-center mb-1">
                         <span><i class="fas fa-arrows-alt me-1"></i>Face Follow Aggressiveness</span>
@@ -877,7 +390,7 @@
                 <button class="quick-btn btn btn-primary w-100 mb-2" onclick="showManualAttendanceModal()">
                     <i class="fas fa-user-edit"></i><span>Manual Attendance</span>
                 </button>
-                
+
                 <button class="quick-btn btn btn-warning w-100 mb-2" onclick="clearTracking()">
                     <i class="fas fa-redo"></i><span>Clear Tracking</span>
                 </button>
@@ -924,126 +437,7 @@
         <button id="acknowledgeStudentsBtn"></button>
     </div>
 
-    <!-- Responsive Modal Component -->
-    <style>
-        body.modal-open {
-            overflow: hidden;
-        }
 
-        /* Neutralize legacy modal sizing rules loaded from features.css */
-        .modal .modal-content {
-            width: 100%;
-            max-width: none;
-            margin: 0;
-            padding: 0;
-        }
-
-        .responsive-modal .modal-dialog {
-            width: min(95vw, 780px);
-            max-width: 780px;
-            margin: 1rem auto;
-            height: auto;
-        }
-
-        .responsive-modal .modal-content {
-            display: flex;
-            flex-direction: column;
-            max-height: 90vh;
-            width: 100%;
-            overflow: hidden;
-        }
-
-        .responsive-modal .modal-header,
-        .responsive-modal .modal-footer {
-            flex: 0 0 auto;
-            position: relative;
-            z-index: 2;
-        }
-
-        .responsive-modal .modal-body {
-            flex: 1 1 auto;
-            min-height: 0;
-            overflow-y: auto;
-            overflow-x: hidden;
-            padding: 1rem;
-        }
-
-        #handRaiseModal .modal-dialog {
-            width: min(92vw, 620px);
-        }
-
-        #studentsListModal .modal-dialog {
-            width: min(95vw, 1200px);
-        }
-
-        #manualAttendanceModal .modal-dialog {
-            width: min(96vw, 1320px);
-        }
-
-        #modalScrollDemo .modal-dialog {
-            width: min(92vw, 760px);
-        }
-
-        @media (max-width: 768px) {
-            .responsive-modal .modal-dialog {
-                width: calc(100vw - 1rem);
-                margin: 0.5rem auto;
-            }
-            
-            #handRaiseModal .modal-body .row {
-                flex-direction: column;
-            }
-            
-            #handRaiseModal .modal-footer {
-                flex-wrap: wrap;
-                gap: 0.5rem;
-            }
-            
-            #handRaiseModal .modal-footer button {
-                flex: 1 1 auto;
-                min-width: 100px;
-            }
-        }
-
-        #handRaiseModal .modal-body {
-            padding: 1.25rem;
-        }
-        
-        #handRaiseModal #modalFaceImage {
-            min-height: 100px;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            justify-content: center;
-        }
-        
-        #handRaiseModal .modal-footer {
-            padding: 0.75rem 1rem;
-        }
-        
-        #handRaiseModal .modal-header {
-            padding: 0.75rem 1rem;
-        }
-        
-        /* Ensure text doesn't wrap awkwardly */
-        #handRaiseModal .mb-2 strong,
-        #handRaiseModal .mb-3 strong {
-            display: inline-block;
-            min-width: 90px;
-        }
-        
-        /* Keep input fields properly sized */
-        #handRaiseModal #modalPointsInput {
-            max-width: 100%;
-        }
-        
-        /* Prevent content compression */
-        #handRaiseModal .alert {
-            white-space: normal;
-            word-wrap: break-word;
-        }
-    </style>
-    
     <div id="handRaiseModal" class="modal fade responsive-modal" tabindex="-1" aria-hidden="true">
         <div class="modal-dialog modal-dialog-centered">
             <div class="modal-content">
@@ -1216,6 +610,82 @@
                             </tbody>
                         </table>
                     </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Manual Recitation Points Modal -->
+    <div id="manualPointsModal" class="modal fade responsive-modal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-lg">
+            <div class="modal-content">
+                <div class="modal-header bg-primary text-white">
+                    <h5 class="modal-title">
+                        <i class="fas fa-plus-circle me-2"></i>Manual Recitation Points
+                    </h5>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body">
+                    <div class="row g-2 mb-3">
+                        <div class="col-md-8">
+                            <label for="manualPointsStudentQuery" class="form-label mb-1">Student ID or Name</label>
+                            <input
+                                type="text"
+                                class="form-control"
+                                id="manualPointsStudentQuery"
+                                placeholder="e.g., 2024-001 or Juan Dela Cruz"
+                                oninput="resetManualPointsRecognitionState()"
+                            >
+                            <button class="btn btn-outline-primary btn-sm mt-2" type="button" onclick="recognizeManualPointsStudent()">
+                                <i class="fas fa-user-check me-1"></i>Recognize Student
+                            </button>
+                        </div>
+                        <div class="col-md-4">
+                            <label for="manualPointsValue" class="form-label mb-1">Points</label>
+                            <div class="input-group">
+                                <input type="number" class="form-control" id="manualPointsValue" min="0" max="100" value="5" disabled>
+                                <button class="btn btn-outline-success" id="manualPointsVoiceBtn" type="button" onclick="startManualPointsVoiceInput()" title="Voice input points" disabled>
+                                    <i class="fas fa-microphone"></i>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="row g-2 mb-3">
+                        <div class="col-12">
+                            <div id="manualPointsRecognizedCard" class="alert alert-secondary py-2 mb-0">
+                                <strong>Student:</strong> <span id="manualPointsRecognizedName">Not recognized yet</span><br>
+                                <strong>ID:</strong> <span id="manualPointsRecognizedId">-</span>
+                                <span class="mx-2">|</span>
+                                <strong>Level:</strong> <span id="manualPointsRecognizedGrade">-</span>
+                                <span class="mx-2">|</span>
+                                <strong>Section:</strong> <span id="manualPointsRecognizedSection">-</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="row g-2 mb-3">
+                        <div class="col-md-6">
+                            <label for="manualPointsSubject" class="form-label mb-1">Subject</label>
+                            <input type="text" class="form-control" id="manualPointsSubject" readonly>
+                        </div>
+                        <div class="col-md-6">
+                            <label for="manualPointsSectionBadge" class="form-label mb-1">Current Class Filter</label>
+                            <input type="text" class="form-control" id="manualPointsSectionBadge" readonly>
+                        </div>
+                    </div>
+
+                    <div class="alert alert-info py-2 mb-0" style="font-size: 0.9rem;">
+                        <i class="fas fa-info-circle me-1"></i>
+                        Use this when live recognition is slow or missed. Saved points are included in Live Recitation Totals.
+                    </div>
+                    <div id="manualPointsResult" class="mt-2"></div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
+                    <button type="button" class="btn btn-primary" id="manualPointsSaveBtn" onclick="submitManualPoints()" disabled>
+                        <i class="fas fa-save me-1"></i>Save Points
+                    </button>
                 </div>
             </div>
         </div>

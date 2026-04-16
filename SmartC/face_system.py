@@ -5,8 +5,10 @@ import pickle
 import os
 import time
 import re
+import importlib
 from datetime import datetime
 from collections import defaultdict, deque
+from concurrent.futures import ThreadPoolExecutor
 import warnings
 warnings.filterwarnings('ignore')
 
@@ -21,6 +23,11 @@ except ImportError:
     import insightface
     from insightface.app import FaceAnalysis
     import mediapipe as mp
+
+try:
+    faiss = importlib.import_module('faiss')
+except Exception:
+    faiss = None
 
 class FaceTracker:
     """Tracks faces across frames using Hungarian algorithm for matching."""
@@ -374,19 +381,211 @@ class HandDetection:
        
         return True, (wrist_x, wrist_y), is_open
 
+class PoseDetection:
+    """Pose detection using YOLO for wrist-above-shoulder detection"""
+    
+    def __init__(self, model_name='yolov8n-pose.pt'):
+        """Initialize YOLO pose model"""
+        try:
+            from ultralytics import YOLO
+            self.model = YOLO(model_name)
+            self.model.to('cpu')  # Use CPU for stability
+            self.pose_enabled = True
+            print(f"[INIT] Pose detection model '{model_name}' loaded successfully")
+        except Exception as e:
+            print(f"[ERROR] Failed to load pose model: {e}")
+            self.pose_enabled = False
+            self.model = None
+    
+    def detect_poses(self, frame):
+        """
+        Detect poses in frame and return keypoints
+        Returns: list of detected persons with keypoints
+        """
+        if not self.pose_enabled or self.model is None:
+            return []
+        
+        try:
+            results = self.model(frame, verbose=False, conf=0.3)
+            poses = []
+            
+            for result in results:
+                if result.keypoints is None:
+                    continue
+                
+                keypoints = result.keypoints
+                
+                # Process each person detected
+                for person_idx in range(len(keypoints.xy)):
+                    person_keypoints = keypoints.xy[person_idx].cpu().numpy()
+                    person_conf = keypoints.conf[person_idx].cpu().numpy() if keypoints.conf is not None else None
+                    
+                    # Convert to dict with keypoint names
+                    pose_dict = {
+                        'keypoints': person_keypoints,
+                        'confidence': person_conf,
+                        'person_idx': person_idx
+                    }
+                    poses.append(pose_dict)
+            
+            return poses
+        except Exception as e:
+            print(f"[ERROR] Pose detection failed: {e}")
+            return []
+    
+    def check_wrist_above_shoulder(self, pose_dict, threshold=0.5):
+        """
+        Check if wrist is above shoulder (raised hand gesture)
+        
+        YOLO keypoint indices (17-point model):
+        0: nose, 1-2: eyes, 3-4: ears, 5-6: shoulders, 
+        7-8: elbows, 9-10: wrists, 11-12: hips, 
+        13-14: knees, 15-16: ankles
+        
+        Returns: dict with detection info
+        """
+        if not pose_dict or 'keypoints' not in pose_dict:
+            return {'wrist_above_shoulder': False, 'left_raised': False, 'right_raised': False}
+        
+        keypoints = pose_dict['keypoints']
+        confidence = pose_dict.get('confidence')
+        
+        # Keypoint indices for YOLO pose (17 points)
+        LEFT_SHOULDER = 5
+        RIGHT_SHOULDER = 6
+        LEFT_WRIST = 9
+        RIGHT_WRIST = 10
+        
+        result = {
+            'wrist_above_shoulder': False,
+            'left_raised': False,
+            'right_raised': False,
+            'left_wrist_pos': None,
+            'right_wrist_pos': None,
+            'left_shoulder_pos': None,
+            'right_shoulder_pos': None
+        }
+        
+        # Check left side (wrist 9, shoulder 5)
+        if len(keypoints) > LEFT_WRIST and len(keypoints) > LEFT_SHOULDER:
+            left_wrist = keypoints[LEFT_WRIST]
+            left_shoulder = keypoints[LEFT_SHOULDER]
+            
+            # Check confidence if available
+            left_wrist_conf = confidence[LEFT_WRIST] if confidence is not None and len(confidence) > LEFT_WRIST else 0.5
+            left_shoulder_conf = confidence[LEFT_SHOULDER] if confidence is not None and len(confidence) > LEFT_SHOULDER else 0.5
+            
+            if left_wrist_conf > threshold and left_shoulder_conf > threshold:
+                # Wrist Y coordinate is less than shoulder Y (image coordinates: lower Y = higher on screen)
+                if left_wrist[1] < left_shoulder[1]:
+                    result['left_raised'] = True
+                    result['left_wrist_pos'] = (int(left_wrist[0]), int(left_wrist[1]))
+                    result['left_shoulder_pos'] = (int(left_shoulder[0]), int(left_shoulder[1]))
+        
+        # Check right side (wrist 10, shoulder 6)
+        if len(keypoints) > RIGHT_WRIST and len(keypoints) > RIGHT_SHOULDER:
+            right_wrist = keypoints[RIGHT_WRIST]
+            right_shoulder = keypoints[RIGHT_SHOULDER]
+            
+            right_wrist_conf = confidence[RIGHT_WRIST] if confidence is not None and len(confidence) > RIGHT_WRIST else 0.5
+            right_shoulder_conf = confidence[RIGHT_SHOULDER] if confidence is not None and len(confidence) > RIGHT_SHOULDER else 0.5
+            
+            if right_wrist_conf > threshold and right_shoulder_conf > threshold:
+                # Wrist Y coordinate is less than shoulder Y
+                if right_wrist[1] < right_shoulder[1]:
+                    result['right_raised'] = True
+                    result['right_wrist_pos'] = (int(right_wrist[0]), int(right_wrist[1]))
+                    result['right_shoulder_pos'] = (int(right_shoulder[0]), int(right_shoulder[1]))
+        
+        # Overall wrist_above_shoulder if either side is raised
+        result['wrist_above_shoulder'] = result['left_raised'] or result['right_raised']
+        
+        return result
+    
+    def extract_full_skeleton(self, pose_dict, threshold=0.3):
+        """
+        Extract all keypoints and create skeleton connections for visualization
+        
+        YOLO 17-point model:
+        0: Nose, 1-2: Eyes, 3-4: Ears
+        5-6: Shoulders, 7-8: Elbows, 9-10: Wrists
+        11-12: Hips, 13-14: Knees, 15-16: Ankles
+        
+        Returns: dict with all keypoints and skeleton connections
+        """
+        if not pose_dict or 'keypoints' not in pose_dict:
+            return {'keypoints': [], 'connections': []}
+        
+        keypoints_array = pose_dict['keypoints']
+        confidence = pose_dict.get('confidence')
+        
+        # Extract all keypoints with confidence filtering
+        keypoints = []
+        for i, kp in enumerate(keypoints_array):
+            conf = confidence[i] if confidence is not None and len(confidence) > i else 0.3
+            if conf > threshold:
+                keypoints.append({
+                    'index': i,
+                    'x': int(kp[0]),
+                    'y': int(kp[1]),
+                    'confidence': float(conf),
+                    'name': self._get_keypoint_name(i)
+                })
+            else:
+                keypoints.append({
+                    'index': i,
+                    'x': None,
+                    'y': None,
+                    'confidence': float(conf),
+                    'name': self._get_keypoint_name(i)
+                })
+        
+        # Define skeleton connections (edges between keypoints)
+        connections = [
+            # Head
+            (0, 1), (0, 2), (1, 3), (2, 4), (3, 5), (4, 6),  # nose->eyes->ears->shoulders
+            # Left arm
+            (5, 7), (7, 9),  # left shoulder->elbow->wrist
+            # Right arm
+            (6, 8), (8, 10),  # right shoulder->elbow->wrist
+            # Body
+            (5, 11), (6, 12),  # shoulders->hips
+            # Left leg
+            (11, 13), (13, 15),  # left hip->knee->ankle
+            # Right leg
+            (12, 14), (14, 16),  # right hip->knee->ankle
+        ]
+        
+        return {
+            'keypoints': keypoints,
+            'connections': connections,
+            'has_pose': len([k for k in keypoints if k['x'] is not None]) > 0
+        }
+    
+    def _get_keypoint_name(self, index):
+        """Get human-readable name for keypoint index"""
+        names = [
+            'Nose', 'Left Eye', 'Right Eye', 'Left Ear', 'Right Ear',
+            'Left Shoulder', 'Right Shoulder', 'Left Elbow', 'Right Elbow',
+            'Left Wrist', 'Right Wrist', 'Left Hip', 'Right Hip',
+            'Left Knee', 'Right Knee', 'Left Ankle', 'Right Ankle'
+        ]
+        return names[index] if index < len(names) else f'Keypoint_{index}'
+
 class FaceRecognitionSystem:
     def __init__(self, model_name='buffalo_l', db_path='face_database.pkl', fast_mode=False, detection_interval=3, detection_resize=320, verbose=False, auto_tune_threshold=False):
         self.verbose = bool(verbose)
         print("=" * 50)
         print("INITIALIZING FACE RECOGNITION SYSTEM - REVISED TRACKING")
         print("=" * 50)
+        self.providers = self._resolve_runtime_providers()
         
         try:
-            self.app = FaceAnalysis(name=model_name, providers=['CPUExecutionProvider'])
+            self.app = FaceAnalysis(name=model_name, providers=self.providers)
             self.detector_size_candidates = [(1280, 1280), (960, 960), (640, 640)]
             self.active_detector_size = None
             self._prepare_detector_with_fallback()
-            print(f"[INIT] Face detection model loaded successfully (det_size={self.active_detector_size})")
+            print(f"[INIT] Face detection model loaded successfully (det_size={self.active_detector_size}, providers={self.providers})")
         except Exception as e:
             print(f"[ERROR] Failed to load face model: {e}")
             raise
@@ -425,8 +624,11 @@ class FaceRecognitionSystem:
         self.recognition_threshold = 0.39
         self.recognition_margin_threshold = 0.035
         self.registration_threshold = 0.7
-        self.unknown_retry_interval_frames = 3
+        # Unknown tracks are retried less often to avoid repeated recognition every frame.
+        self.unknown_retry_interval_frames = 12
         self.max_new_recognitions_per_frame = 6
+        # Keep recognized identities alive briefly after track loss to prevent flicker/re-recognition churn.
+        self.identity_lost_timeout_seconds = 4.0
         # Detection calibration for crowded/noisy classroom backgrounds.
         self.min_det_score_fast = 0.58
         self.min_det_score_full = 0.52
@@ -434,10 +636,23 @@ class FaceRecognitionSystem:
         self.min_face_area_ratio = 0.00006
         self.max_face_area_ratio = 0.45
         self.face_nms_iou_threshold = 0.46
-        self.tracker_max_disappeared = 8
+        self.tracker_max_disappeared = 12
         
         self.recognition_cache = {}
         self.cache_timeout = 10.0
+        self.embedding_cache = {}
+        self.embedding_cache_timeout = 6.0
+        self.recognition_executor = ThreadPoolExecutor(max_workers=2)
+
+        # FAISS/NN search state (with NumPy fallback).
+        self.faiss_available = faiss is not None
+        self.search_index_all = None
+        self.search_index_by_section = {}
+        self.search_embeddings_all = None
+        self.search_meta_all = []
+        self.search_embeddings_by_section = {}
+        self.search_meta_by_section = {}
+        self.search_index_dirty = True
         
         self.session_tracking = {}
         
@@ -449,6 +664,16 @@ class FaceRecognitionSystem:
         except Exception as e:
             print(f"[ERROR] Hand detection failed: {e}")
             self.hand_detection_enabled = False
+        
+        # Initialize pose detection
+        try:
+            self.pose_detector = PoseDetection(model_name='yolov8n-pose.pt')
+            self.pose_detection_enabled = self.pose_detector.pose_enabled
+            print("[INIT] Pose detection initialized SUCCESSFULLY")
+        except Exception as e:
+            print(f"[ERROR] Pose detection initialization failed: {e}")
+            self.pose_detection_enabled = False
+            self.pose_detector = None
         
         self.active_modals = {}
         self.modal_cooldown = 10.0  # Shorter for testing
@@ -473,6 +698,118 @@ class FaceRecognitionSystem:
     def _log(self, message):
         if self.verbose:
             print(message)
+
+    @staticmethod
+    def _normalize_embedding(embedding):
+        """Convert an embedding to normalized float32, returning None if invalid."""
+        if embedding is None:
+            return None
+
+        try:
+            emb = np.asarray(embedding, dtype=np.float32)
+        except Exception:
+            return None
+
+        if emb.size == 0 or not np.all(np.isfinite(emb)):
+            return None
+
+        norm = float(np.linalg.norm(emb))
+        if norm <= 1e-8:
+            return None
+
+        return emb / norm
+
+    def _mark_search_index_dirty(self):
+        self.search_index_dirty = True
+
+    def _rebuild_search_indexes(self):
+        """Rebuild ANN indexes from face_database for fast recognition lookup."""
+        entries_all = []
+        entries_by_section = defaultdict(list)
+
+        for section_name, section_data in self.face_database.get('sections', {}).items():
+            for person_id, data in section_data.items():
+                normalized = self._normalize_embedding(data.get('avg_embedding'))
+                if normalized is None:
+                    continue
+
+                entry = {
+                    'section': section_name,
+                    'person_id': person_id,
+                    'name': data.get('name', 'Unknown'),
+                    'id_number': data.get('id_number', 'N/A')
+                }
+                entries_all.append((normalized, entry))
+                entries_by_section[section_name].append((normalized, entry))
+
+        self.search_index_all = None
+        self.search_index_by_section = {}
+        self.search_embeddings_all = None
+        self.search_meta_all = []
+        self.search_embeddings_by_section = {}
+        self.search_meta_by_section = {}
+
+        if entries_all:
+            self.search_embeddings_all = np.ascontiguousarray(
+                np.vstack([e[0] for e in entries_all]).astype(np.float32)
+            )
+            self.search_meta_all = [e[1] for e in entries_all]
+            if self.faiss_available:
+                dim = int(self.search_embeddings_all.shape[1])
+                idx_all = faiss.IndexFlatIP(dim)
+                idx_all.add(self.search_embeddings_all)
+                self.search_index_all = idx_all
+
+        for section_name, sec_entries in entries_by_section.items():
+            sec_matrix = np.ascontiguousarray(
+                np.vstack([e[0] for e in sec_entries]).astype(np.float32)
+            )
+            sec_meta = [e[1] for e in sec_entries]
+            self.search_embeddings_by_section[section_name] = sec_matrix
+            self.search_meta_by_section[section_name] = sec_meta
+
+            if self.faiss_available:
+                dim = int(sec_matrix.shape[1])
+                sec_idx = faiss.IndexFlatIP(dim)
+                sec_idx.add(sec_matrix)
+                self.search_index_by_section[section_name] = sec_idx
+
+        self.search_index_dirty = False
+
+    def _ensure_search_indexes(self):
+        if self.search_index_dirty:
+            self._rebuild_search_indexes()
+
+    @staticmethod
+    def _top2_from_scores(scores):
+        if scores is None or len(scores) == 0:
+            return None, -1.0, -1.0
+
+        scores = np.asarray(scores, dtype=np.float32)
+        if scores.size == 1:
+            return int(0), float(scores[0]), -1.0
+
+        top2_idx = np.argpartition(scores, -2)[-2:]
+        ordered = top2_idx[np.argsort(scores[top2_idx])[::-1]]
+        best_idx = int(ordered[0])
+        second_idx = int(ordered[1])
+        return best_idx, float(scores[best_idx]), float(scores[second_idx])
+
+    def _resolve_runtime_providers(self):
+        """Prefer GPU when available, with safe CPU fallback."""
+        try:
+            import onnxruntime as ort
+            available = set(ort.get_available_providers())
+        except Exception:
+            available = set()
+
+        providers = []
+        if 'CUDAExecutionProvider' in available:
+            providers.append('CUDAExecutionProvider')
+        if 'CoreMLExecutionProvider' in available:
+            providers.append('CoreMLExecutionProvider')
+        providers.append('CPUExecutionProvider')
+        return providers
 
     def _prepare_detector_with_fallback(self):
         last_error = None
@@ -644,6 +981,9 @@ class FaceRecognitionSystem:
                 'section_list': [],
                 'id_map': {}
             }
+
+        self._mark_search_index_dirty()
+        self._ensure_search_indexes()
     
     def _rebuild_id_map(self):
         self.face_database['id_map'] = {}
@@ -660,6 +1000,7 @@ class FaceRecognitionSystem:
         try:
             with open(self.db_path, 'wb') as f:
                 pickle.dump(self.face_database, f)
+            self._mark_search_index_dirty()
             return True
         except Exception as e:
             print(f"[DB ERROR] Save failed: {e}")
@@ -816,8 +1157,12 @@ class FaceRecognitionSystem:
         return [int(zone_left), int(zone_top), int(zone_right), int(zone_bottom)]
     
     def detect_hands_and_check_modal(self, frame, faces, session_id, camera_slot='single', modal_session_id=None, frame_ts=None):
-        """Camera-aware first-raiser arbitration across a shared modal session."""
-        if not self.hand_detection_enabled or not session_id:
+        """Camera-aware first-raiser arbitration across a shared modal session.
+        Supports both hand-based (open palm) and pose-based (wrist above shoulder) detection."""
+        if not self.hand_detection_enabled and not self.pose_detection_enabled:
+            return None
+        
+        if not session_id:
             return None
 
         effective_modal_session = modal_session_id or session_id
@@ -843,74 +1188,176 @@ class FaceRecognitionSystem:
         seen = state.setdefault('seen', {})
         active = state.setdefault('active', {})
 
-        hand_landmarks = self.hand_detector.detect_hands(frame)
         seen_this_frame = set()
 
-        if hand_landmarks:
-            for face_idx, face in enumerate(faces):
-                track_id = face.get('track_id')
-                if not track_id:
-                    bbox = face.get('bbox', [0, 0, 100, 100])
-                    track_id = f"track_{bbox[0]}_{bbox[1]}_{face_idx}"
+        # HAND-BASED DETECTION (existing logic)
+        if self.hand_detection_enabled:
+            hand_landmarks = self.hand_detector.detect_hands(frame)
 
-                face_bbox = face.get('bbox', [0, 0, 100, 100])
-                personal_zone = self._calculate_personal_zone(face_bbox, frame.shape)
+            if hand_landmarks:
+                for face_idx, face in enumerate(faces):
+                    track_id = face.get('track_id')
+                    if not track_id:
+                        bbox = face.get('bbox', [0, 0, 100, 100])
+                        track_id = f"track_{bbox[0]}_{bbox[1]}_{face_idx}"
 
-                for hand_idx, hand in enumerate(hand_landmarks):
-                    if len(hand) == 0:
-                        continue
+                    face_bbox = face.get('bbox', [0, 0, 100, 100])
+                    personal_zone = self._calculate_personal_zone(face_bbox, frame.shape)
 
-                    wrist = hand[0]
-                    wrist_x, wrist_y = wrist
-                    zone_left, zone_top, zone_right, zone_bottom = personal_zone
-                    in_zone = (
-                        wrist_x >= zone_left and wrist_x <= zone_right and
-                        wrist_y >= zone_top and wrist_y <= zone_bottom
-                    )
+                    for hand_idx, hand in enumerate(hand_landmarks):
+                        if len(hand) == 0:
+                            continue
 
-                    if not in_zone:
-                        continue
+                        wrist = hand[0]
+                        wrist_x, wrist_y = wrist
+                        zone_left, zone_top, zone_right, zone_bottom = personal_zone
+                        in_zone = (
+                            wrist_x >= zone_left and wrist_x <= zone_right and
+                            wrist_y >= zone_top and wrist_y <= zone_bottom
+                        )
 
-                    # Keep the existing permissive palm behavior for compatibility.
-                    if not self.hand_detector.is_open_palm_simple(hand):
-                        continue
+                        if not in_zone:
+                            continue
 
-                    modal_key = f"{camera_slot}:{track_id}"
-                    prev_first_seen = seen.get(modal_key)
-                    if prev_first_seen is None or event_ts < prev_first_seen:
-                        seen[modal_key] = event_ts
+                        # Keep the existing permissive palm behavior for compatibility.
+                        if not self.hand_detector.is_open_palm_simple(hand):
+                            continue
 
-                    first_raised_at = seen[modal_key]
-                    prev_meta = active.get(modal_key, {})
-                    prev_first_raised = prev_meta.get('first_raised_at')
-                    if prev_first_raised is not None:
-                        first_raised_at = min(float(prev_first_raised), float(first_raised_at))
+                        modal_key = f"{camera_slot}:{track_id}"
+                        prev_first_seen = seen.get(modal_key)
+                        if prev_first_seen is None or event_ts < prev_first_seen:
+                            seen[modal_key] = event_ts
 
-                    face_center_x = (face_bbox[0] + face_bbox[2]) / 2
-                    hand_side = 'right' if wrist_x > face_center_x else 'left'
+                        first_raised_at = seen[modal_key]
+                        prev_meta = active.get(modal_key, {})
+                        prev_first_raised = prev_meta.get('first_raised_at')
+                        if prev_first_raised is not None:
+                            first_raised_at = min(float(prev_first_raised), float(first_raised_at))
 
-                    active[modal_key] = {
-                        'modal_active': True,
-                        'track_id': track_id,
-                        'modal_key': modal_key,
-                        'camera_slot': camera_slot,
-                        'modal_session_id': effective_modal_session,
-                        'person_name': face.get('name', 'Unknown'),
-                        'person_id_number': face.get('id_number', 'N/A'),
-                        'section': face.get('section', 'Unknown'),
-                        'confidence': face.get('confidence', 0.0),
-                        'timestamp': wall_now,
-                        'frame_ts': event_ts,
-                        'first_seen_ts': first_raised_at,
-                        'first_raised_at': first_raised_at,
-                        'hand_side': hand_side,
-                        'hand_position': 'open_palm',
-                        'zone_coordinates': personal_zone,
-                        'face_bbox': face_bbox,
-                        'hand_index': hand_idx,
-                        'last_seen_wall': wall_now
-                    }
-                    seen_this_frame.add(modal_key)
+                        face_center_x = (face_bbox[0] + face_bbox[2]) / 2
+                        hand_side = 'right' if wrist_x > face_center_x else 'left'
+
+                        active[modal_key] = {
+                            'modal_active': True,
+                            'track_id': track_id,
+                            'modal_key': modal_key,
+                            'camera_slot': camera_slot,
+                            'modal_session_id': effective_modal_session,
+                            'person_name': face.get('name', 'Unknown'),
+                            'person_id_number': face.get('id_number', 'N/A'),
+                            'section': face.get('section', 'Unknown'),
+                            'confidence': face.get('confidence', 0.0),
+                            'timestamp': wall_now,
+                            'frame_ts': event_ts,
+                            'first_seen_ts': first_raised_at,
+                            'first_raised_at': first_raised_at,
+                            'hand_side': hand_side,
+                            'hand_position': 'open_palm',
+                            'detection_type': 'hand',
+                            'zone_coordinates': personal_zone,
+                            'face_bbox': face_bbox,
+                            'hand_index': hand_idx,
+                            'last_seen_wall': wall_now
+                        }
+                        seen_this_frame.add(modal_key)
+
+        # POSE-BASED DETECTION (wrist above shoulder)
+        if self.pose_detection_enabled and self.pose_detector:
+            poses = self.pose_detector.detect_poses(frame)
+            
+            if poses:
+                for face_idx, face in enumerate(faces):
+                    track_id = face.get('track_id')
+                    if not track_id:
+                        bbox = face.get('bbox', [0, 0, 100, 100])
+                        track_id = f"track_{bbox[0]}_{bbox[1]}_{face_idx}"
+
+                    face_bbox = face.get('bbox', [0, 0, 100, 100])
+                    
+                    # Check each detected pose
+                    for pose_idx, pose in enumerate(poses):
+                        pose_result = self.pose_detector.check_wrist_above_shoulder(pose, threshold=0.5)
+                        
+                        # Check if wrist is above shoulder
+                        if not pose_result.get('wrist_above_shoulder'):
+                            continue
+                        
+                        # Verify the pose is spatially close to the face
+                        pose_center_x = None
+                        pose_center_y = None
+                        
+                        # Calculate center from shoulder or wrist positions
+                        if pose_result.get('left_shoulder_pos'):
+                            lsp = pose_result['left_shoulder_pos']
+                            rsp = pose_result.get('right_shoulder_pos', lsp)
+                            if rsp:
+                                pose_center_x = (lsp[0] + rsp[0]) / 2
+                                pose_center_y = (lsp[1] + rsp[1]) / 2
+                        
+                        if pose_center_x is None:
+                            # Fallback to wrist positions
+                            wrists = []
+                            if pose_result.get('left_wrist_pos'):
+                                wrists.append(pose_result['left_wrist_pos'])
+                            if pose_result.get('right_wrist_pos'):
+                                wrists.append(pose_result['right_wrist_pos'])
+                            
+                            if wrists:
+                                pose_center_x = sum(w[0] for w in wrists) / len(wrists)
+                                pose_center_y = sum(w[1] for w in wrists) / len(wrists)
+                        
+                        # Check if pose is within face area (with tolerance)
+                        if pose_center_x and pose_center_y:
+                            face_x1, face_y1, face_x2, face_y2 = face_bbox
+                            face_width = face_x2 - face_x1
+                            face_height = face_y2 - face_y1
+                            # Expand face region by 2x for pose matching tolerance
+                            expand_x = face_width * 2
+                            expand_y = face_height * 2
+                            
+                            if not (pose_center_x >= face_x1 - expand_x and 
+                                   pose_center_x <= face_x2 + expand_x and
+                                   pose_center_y >= face_y1 - expand_y and
+                                   pose_center_y <= face_y2 + expand_y):
+                                continue
+                        
+                        modal_key = f"{camera_slot}:{track_id}:pose"
+                        prev_first_seen = seen.get(modal_key)
+                        if prev_first_seen is None or event_ts < prev_first_seen:
+                            seen[modal_key] = event_ts
+
+                        first_raised_at = seen[modal_key]
+                        prev_meta = active.get(modal_key, {})
+                        prev_first_raised = prev_meta.get('first_raised_at')
+                        if prev_first_raised is not None:
+                            first_raised_at = min(float(prev_first_raised), float(first_raised_at))
+
+                        # Determine which hand is raised
+                        hand_side = 'right' if pose_result.get('right_raised') else 'left'
+
+                        active[modal_key] = {
+                            'modal_active': True,
+                            'track_id': track_id,
+                            'modal_key': modal_key,
+                            'camera_slot': camera_slot,
+                            'modal_session_id': effective_modal_session,
+                            'person_name': face.get('name', 'Unknown'),
+                            'person_id_number': face.get('id_number', 'N/A'),
+                            'section': face.get('section', 'Unknown'),
+                            'confidence': face.get('confidence', 0.0),
+                            'timestamp': wall_now,
+                            'frame_ts': event_ts,
+                            'first_seen_ts': first_raised_at,
+                            'first_raised_at': first_raised_at,
+                            'hand_side': hand_side,
+                            'hand_position': 'wrist_above_shoulder',
+                            'detection_type': 'pose',
+                            'pose_result': pose_result,
+                            'face_bbox': face_bbox,
+                            'pose_index': pose_idx,
+                            'last_seen_wall': wall_now
+                        }
+                        seen_this_frame.add(modal_key)
 
         # Expire stale active raisers that have not been seen recently.
         stale_after_s = 2.5
@@ -1123,6 +1570,7 @@ class FaceRecognitionSystem:
                 'tracker': FaceTracker(max_disappeared=self.tracker_max_disappeared, iou_threshold=0.4, max_distance=0.5),
                 'last_cleanup': time.time(),
                 'recognized_tracks': {},
+                'lost_recognitions': {},
                 'unknown_tracks': {},
                 'frame_counter': 0  # Add frame counter for better ID generation
             }
@@ -1131,9 +1579,17 @@ class FaceRecognitionSystem:
         tracker_data = self.session_tracking[session_id]
         tracker = tracker_data['tracker']
         recognized_tracks = tracker_data['recognized_tracks']
+        lost_recognitions = tracker_data['lost_recognitions']
         unknown_tracks = tracker_data['unknown_tracks']
         tracker_data['frame_counter'] += 1
         current_frame_idx = tracker_data['frame_counter']
+        now_wall = time.time()
+
+        # Expire short-lived lost identity entries.
+        for lost_track_id in list(lost_recognitions.keys()):
+            expires_at = float(lost_recognitions[lost_track_id].get('expires_at', 0.0) or 0.0)
+            if now_wall >= expires_at:
+                lost_recognitions.pop(lost_track_id, None)
         
         # Detect faces
         faces = self.detect_faces(frame, camera_slot=camera_slot, ai_input_max_side=ai_input_max_side)
@@ -1146,11 +1602,22 @@ class FaceRecognitionSystem:
             active_tracks = tracker.update([])
             active_track_ids = {t.get('track_id') for t in active_tracks}
 
-            # Remove stale cache entries for tracks that no longer exist.
+            # Move recently lost recognized tracks into short-lived cache.
             recognized_tracks_keys = list(recognized_tracks.keys())
             for cached_track_id in recognized_tracks_keys:
                 if cached_track_id not in active_track_ids:
-                    recognized_tracks.pop(cached_track_id, None)
+                    cached_identity = recognized_tracks.pop(cached_track_id, None)
+                    if cached_identity and cached_identity.get('name') not in (None, '', 'Unknown'):
+                        last_bbox = cached_identity.get('last_bbox')
+                        if last_bbox is not None:
+                            lost_recognitions[cached_track_id] = {
+                                'name': cached_identity.get('name', 'Unknown'),
+                                'id_number': cached_identity.get('id_number', 'N/A'),
+                                'section': cached_identity.get('section', 'Unknown'),
+                                'confidence': float(cached_identity.get('confidence', 0.0) or 0.0),
+                                'last_bbox': list(last_bbox),
+                                'expires_at': now_wall + self.identity_lost_timeout_seconds
+                            }
 
             unknown_tracks_keys = list(unknown_tracks.keys())
             for unknown_track_id in unknown_tracks_keys:
@@ -1230,6 +1697,26 @@ class FaceRecognitionSystem:
         # Get updated active tracks
         active_tracks = tracker.get_active_tracks()
         self._log(f"[TRACKING] Active tracks: {len(active_tracks)}")
+        active_track_ids = {t.get('track_id') for t in active_tracks}
+
+        # Persist recognized identities for tracks that disappeared this frame.
+        for cached_track_id in list(recognized_tracks.keys()):
+            if cached_track_id in active_track_ids:
+                continue
+            cached_identity = recognized_tracks.pop(cached_track_id, None)
+            if not cached_identity or cached_identity.get('name') in (None, '', 'Unknown'):
+                continue
+            last_bbox = cached_identity.get('last_bbox')
+            if last_bbox is None:
+                continue
+            lost_recognitions[cached_track_id] = {
+                'name': cached_identity.get('name', 'Unknown'),
+                'id_number': cached_identity.get('id_number', 'N/A'),
+                'section': cached_identity.get('section', 'Unknown'),
+                'confidence': float(cached_identity.get('confidence', 0.0) or 0.0),
+                'last_bbox': list(last_bbox),
+                'expires_at': now_wall + self.identity_lost_timeout_seconds
+            }
         
         optimization_stats = {
             'total_faces': len(faces),
@@ -1293,6 +1780,31 @@ class FaceRecognitionSystem:
                     best = candidate_track
 
             return best
+
+        def _find_lost_identity_candidate(current_bbox):
+            """Recover identity for a new track from a recently lost nearby track."""
+            if current_bbox is None:
+                return None, None
+
+            best_track_id = None
+            best_identity = None
+            best_score = -1e9
+
+            for lost_track_id, identity in lost_recognitions.items():
+                lost_bbox = identity.get('last_bbox')
+                if not lost_bbox or len(lost_bbox) < 4:
+                    continue
+
+                iou = FaceTracker.iou(lost_bbox, current_bbox)
+                center_ratio = FaceTracker.center_distance_ratio(lost_bbox, current_bbox)
+                score = (iou * 2.0) - (center_ratio * 0.7)
+
+                if (iou >= 0.14 or center_ratio <= 1.05) and score > best_score:
+                    best_score = score
+                    best_track_id = lost_track_id
+                    best_identity = identity
+
+            return best_track_id, best_identity
         
         for i, face in enumerate(faces):
             track_id = face_track_map[i]
@@ -1303,6 +1815,8 @@ class FaceRecognitionSystem:
             # Check if we have cached recognition for this track
             if track_id in recognized_tracks:
                 matched_track = recognized_tracks[track_id]
+                recognized_tracks[track_id]['last_update'] = now_wall
+                recognized_tracks[track_id]['last_bbox'] = face['bbox'].tolist() if isinstance(face['bbox'], np.ndarray) else face['bbox']
                 optimization_stats['cached_count'] += 1
                 self._log(f"[TRACKING] Using cached recognition for track {track_id}")
             elif track_id is not None:
@@ -1317,7 +1831,8 @@ class FaceRecognitionSystem:
                     }
                     recognized_tracks[track_id] = {
                         **matched_track,
-                        'last_update': time.time()
+                        'last_update': now_wall,
+                        'last_bbox': face['bbox'].tolist() if isinstance(face['bbox'], np.ndarray) else face['bbox']
                     }
                     optimization_stats['cached_count'] += 1
                     self._log(f"[TRACKING] Using tracker-recognized state for track {track_id}")
@@ -1333,10 +1848,31 @@ class FaceRecognitionSystem:
                     }
                     recognized_tracks[track_id] = {
                         **matched_track,
-                        'last_update': time.time()
+                        'last_update': now_wall,
+                        'last_bbox': face['bbox'].tolist() if isinstance(face['bbox'], np.ndarray) else face['bbox']
                     }
                     optimization_stats['cached_count'] += 1
                     self._log(f"[TRACKING] Transferred identity to new track {track_id}: {matched_track.get('name')}")
+
+            if matched_track is None:
+                lost_track_id, lost_identity = _find_lost_identity_candidate(face['bbox'])
+                if lost_identity is not None:
+                    matched_track = {
+                        'name': lost_identity.get('name', 'Unknown'),
+                        'id_number': lost_identity.get('id_number', 'N/A'),
+                        'section': lost_identity.get('section', 'Unknown'),
+                        'confidence': float(lost_identity.get('confidence', 0.0) or 0.0),
+                    }
+                    if track_id is not None:
+                        recognized_tracks[track_id] = {
+                            **matched_track,
+                            'last_update': now_wall,
+                            'last_bbox': face['bbox'].tolist() if isinstance(face['bbox'], np.ndarray) else face['bbox']
+                        }
+                    if lost_track_id is not None:
+                        lost_recognitions.pop(lost_track_id, None)
+                    optimization_stats['cached_count'] += 1
+                    self._log(f"[TRACKING] Reused lost identity for track {track_id}: {matched_track.get('name')}")
             
             if matched_track:
                 name = matched_track['name']
@@ -1402,58 +1938,55 @@ class FaceRecognitionSystem:
                 'recognized': (name != "Unknown")
             })
         
-        # Perform recognition for new faces (lazy embedding extraction when fast_mode)
+        # Perform recognition for new faces in a small worker pool to reduce blocking latency spikes.
         recognitions_this_frame = 0
-        for face_data in faces_needing_recognition:
-            i = face_data['index']
-            embedding = face_data['embedding']
-            track_id = face_data['track_id']
+        face_jobs = []
 
-            # Cap new recognitions per frame to keep latency predictable in crowded scenes.
-            if recognitions_this_frame >= self.max_new_recognitions_per_frame:
-                continue
+        def _recognize_face_job(face_data):
+            local_track_id = face_data['track_id']
+            local_embedding = face_data['embedding']
+            local_face_item = face_data.get('face') or {}
 
-            # If we're in fast mode and embedding is missing, extract embedding from cropped face
-            if embedding is None and self.fast_mode:
-                face_item = face_data.get('face') or {}
-                embedding = self._extract_embedding_from_crop(frame, face_item.get('bbox'))
-
-                # Secondary fallback: detect from full frame and pick nearest face embedding.
-                if embedding is None:
-                    embedding = self._extract_embedding_from_full_frame_near_bbox(
+            if local_embedding is None and self.fast_mode:
+                local_embedding = self._extract_embedding_from_crop(frame, local_face_item.get('bbox'))
+                if local_embedding is None:
+                    local_embedding = self._extract_embedding_from_full_frame_near_bbox(
                         frame,
-                        face_item.get('bbox'),
+                        local_face_item.get('bbox'),
                         camera_slot=camera_slot,
                         ai_input_max_side=ai_input_max_side
                     )
+                if local_embedding is None and local_track_id is not None:
+                    local_live_track = tracker.tracks.get(local_track_id) if tracker is not None else None
+                    if local_live_track is not None:
+                        local_embedding = local_live_track.get('emb')
 
-                # Reuse track embedding when available to avoid unnecessary unknown loops.
-                if embedding is None and track_id is not None:
-                    live_track = tracker.tracks.get(track_id) if tracker is not None else None
-                    if live_track is not None:
-                        embedding = live_track.get('emb')
+            local_result = self._recognize_single_face(local_embedding, section_name)
 
-            result = self._recognize_single_face(embedding, section_name)
-
-            # If initial recognition is weak or unknown, try zoom/crop re-recognition to improve accuracy
             try:
                 weak_confidence_thresh = max(self.recognition_threshold, 0.45)
-                current_conf = float(result.get('confidence', 0.0) or 0.0)
-                if result.get('name') in (None, 'Unknown') or current_conf < weak_confidence_thresh:
-                    face_item = face_data.get('face') or {}
-                    bbox_for_zoom = face_item.get('bbox') if isinstance(face_item, dict) else None
+                current_conf = float(local_result.get('confidence', 0.0) or 0.0)
+                if local_result.get('name') in (None, 'Unknown') or current_conf < weak_confidence_thresh:
+                    bbox_for_zoom = local_face_item.get('bbox') if isinstance(local_face_item, dict) else None
                     zoom_result = None
                     if bbox_for_zoom is not None:
                         zoom_result = self._zoom_crop_and_recognize(frame, bbox_for_zoom, section_name)
-                    # If zooming produced a better confidence, use it
                     if zoom_result is not None and float(zoom_result.get('confidence', 0.0) or 0.0) > current_conf:
-                        result = zoom_result
+                        local_result = zoom_result
             except Exception:
-                # Fail-safe: ignore zoom failures and keep original result
                 pass
 
-            optimization_stats['recognized_count'] += 1
+            return (face_data['index'], local_result)
+
+        for face_data in faces_needing_recognition:
+            if recognitions_this_frame >= self.max_new_recognitions_per_frame:
+                break
+            face_jobs.append(self.recognition_executor.submit(_recognize_face_job, face_data))
             recognitions_this_frame += 1
+
+        for future in face_jobs:
+            i, result = future.result()
+            optimization_stats['recognized_count'] += 1
 
             # Update the result
             results[i]['name'] = result['name']
@@ -1475,7 +2008,8 @@ class FaceRecognitionSystem:
                     'id_number': result.get('id_number', 'N/A'),
                     'section': result['section'],
                     'confidence': result['confidence'],
-                    'last_update': time.time()
+                    'last_update': now_wall,
+                    'last_bbox': results[i]['bbox']
                 }
                 unknown_tracks.pop(results[i]['track_id'], None)
             elif results[i]['track_id']:
@@ -1499,6 +2033,49 @@ class FaceRecognitionSystem:
         
         self._log(f"[RECOGNITION] Results: {len(results)} faces, {optimization_stats['recognized_count']} recognized")
         self._log(f"[TRACKING] Track IDs: {[r.get('track_id') for r in results]}")
+        
+        # DETECT POSES FOR ALL STUDENTS - Show pose joints visualization
+        if self.pose_detection_enabled and self.pose_detector:
+            poses = self.pose_detector.detect_poses(frame)
+            
+            if poses:
+                for face_idx, face_result in enumerate(results):
+                    face_bbox = face_result.get('bbox', [0, 0, 100, 100])
+                    face_x1, face_y1, face_x2, face_y2 = face_bbox
+                    face_width = face_x2 - face_x1
+                    face_height = face_y2 - face_y1
+                    # Expand face region by 2x for pose matching tolerance
+                    expand_x = face_width * 2
+                    expand_y = face_height * 2
+                    
+                    # Find matching pose for this face
+                    for pose in poses:
+                        # Extract full skeleton data (all keypoints and connections)
+                        skeleton = self.pose_detector.extract_full_skeleton(pose, threshold=0.3)
+                        
+                        if not skeleton.get('has_pose'):
+                            continue
+                        
+                        # Calculate pose center from available keypoints
+                        valid_keypoints = [k for k in skeleton['keypoints'] if k['x'] is not None]
+                        if not valid_keypoints:
+                            continue
+                        
+                        pose_center_x = sum(k['x'] for k in valid_keypoints) / len(valid_keypoints)
+                        pose_center_y = sum(k['y'] for k in valid_keypoints) / len(valid_keypoints)
+                        
+                        # Check if pose is within face area
+                        if (pose_center_x >= face_x1 - expand_x and 
+                           pose_center_x <= face_x2 + expand_x and
+                           pose_center_y >= face_y1 - expand_y and
+                           pose_center_y <= face_y2 + expand_y):
+                            # This pose belongs to this face
+                            # Store both full skeleton and legacy wrist_above_shoulder for compatibility
+                            pose_check = self.pose_detector.check_wrist_above_shoulder(pose, threshold=0.5)
+                            
+                            face_result['skeleton'] = skeleton
+                            face_result['pose_result'] = pose_check
+                            break
         
         # CHECK FOR MODAL - IMPORTANT!
         modal_info = None
@@ -1565,40 +2142,54 @@ class FaceRecognitionSystem:
             }
 
         best_match = None
-        best_similarity = -1
-        second_best_similarity = -1
+        best_similarity = -1.0
+        second_best_similarity = -1.0
         best_name = "Unknown"
         best_id_number = "N/A"
         best_section = None
-        
-        sections_to_search = []
+
+        self._ensure_search_indexes()
+
+        target_index = None
+        target_matrix = None
+        target_meta = None
+
         if section_name:
-            if section_name in self.face_database['sections']:
-                sections_to_search = [(section_name, self.face_database['sections'][section_name])]
+            target_index = self.search_index_by_section.get(section_name)
+            target_matrix = self.search_embeddings_by_section.get(section_name)
+            target_meta = self.search_meta_by_section.get(section_name)
         else:
-            sections_to_search = [(name, self.face_database['sections'][name]) 
-                                 for name in self.face_database['section_list']]
-        
-        for sec_name, section_data in sections_to_search:
-            for person_id, data in section_data.items():
-                avg_embedding = data.get('avg_embedding')
-                if avg_embedding is not None:
-                    avg_arr = np.asarray(avg_embedding, dtype=np.float32)
-                    avg_norm = float(np.linalg.norm(avg_arr))
-                    if avg_norm <= 1e-8:
-                        continue
+            target_index = self.search_index_all
+            target_matrix = self.search_embeddings_all
+            target_meta = self.search_meta_all
 
-                    similarity = np.dot(emb_arr, avg_arr) / (emb_norm * avg_norm)
-
-                    if similarity > best_similarity:
-                        second_best_similarity = best_similarity
-                        best_similarity = similarity
-                        best_match = person_id
-                        best_name = data['name']
-                        best_id_number = data.get('id_number', 'N/A')
-                        best_section = sec_name
-                    elif similarity > second_best_similarity:
-                        second_best_similarity = similarity
+        if target_meta:
+            if self.faiss_available and target_index is not None:
+                k = min(2, len(target_meta))
+                query = np.ascontiguousarray(emb_arr.reshape(1, -1).astype(np.float32))
+                distances, indices = target_index.search(query, k)
+                idx0 = int(indices[0][0]) if k >= 1 else -1
+                idx1 = int(indices[0][1]) if k >= 2 else -1
+                if idx0 >= 0:
+                    best_similarity = float(distances[0][0])
+                    meta = target_meta[idx0]
+                    best_match = meta.get('person_id')
+                    best_name = meta.get('name', 'Unknown')
+                    best_id_number = meta.get('id_number', 'N/A')
+                    best_section = meta.get('section', 'Unknown')
+                if idx1 >= 0:
+                    second_best_similarity = float(distances[0][1])
+            elif target_matrix is not None and len(target_meta) > 0:
+                sims = target_matrix @ emb_arr
+                best_idx, best_score, second_score = self._top2_from_scores(sims)
+                if best_idx is not None and best_idx >= 0:
+                    best_similarity = float(best_score)
+                    second_best_similarity = float(second_score)
+                    meta = target_meta[best_idx]
+                    best_match = meta.get('person_id')
+                    best_name = meta.get('name', 'Unknown')
+                    best_id_number = meta.get('id_number', 'N/A')
+                    best_section = meta.get('section', 'Unknown')
 
         margin = best_similarity - second_best_similarity
         if best_similarity < self.recognition_threshold or (
