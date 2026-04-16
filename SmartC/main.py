@@ -2433,8 +2433,8 @@ def get_student(student_id):
 # quick bbox tracking for all faces, recognition only for new/unknown crops.
 face_system = face_system.FaceRecognitionSystem(
     fast_mode=True,
-    detection_interval=3,
-    detection_resize=960
+    detection_interval=4,
+    detection_resize=640
 )
 
 # Lock for thread safety

@@ -9,6 +9,7 @@ let enableTracking = true;
 let enableHandDetection = true;
 let debugMode = false;
 let showHandLandmarks = true;
+let showPoseJoints = true;
 let selectedSection = '';
 let availableSections = [];
 let lastRecognitionTime = null;
@@ -59,7 +60,7 @@ const FACE_PREDICTION_BASE_MS = 55;
 const FACE_PREDICTION_MAX_MS = 140;
 const FACE_MAX_MOVE_PX_PER_SEC = 1450;
 const FACE_STALE_MS = 1400;
-const RESULT_HOLD_MS = 900;
+const RESULT_HOLD_MS = 2500;
 const FACE_DUPLICATE_IOU_THRESHOLD = 0.62;
 const FACE_DUPLICATE_CENTER_RATIO = 0.22;
 const FACE_FOLLOW_AGGRESSIVENESS_STORAGE_KEY = 'faceFollowAggressiveness';
@@ -88,7 +89,7 @@ let modal = null;
 let video, video2, overlay, overlay2, overlayHands, overlayHands2, toggleCameraBtn, retryCameraBtn, noCameraDiv;
 let retryCamera2Btn, noCamera2Div, swapCamerasBtn;
 let autoRecognitionCheck, enableTrackingCheck, enableHandDetectionCheck;
-let debugModeCheck, showTrackIDsCheck, showLandmarksCheck, showHandLandmarksCheck;
+let debugModeCheck, showTrackIDsCheck, showLandmarksCheck, showHandLandmarksCheck, showPoseJointsCheck;
 let detectedFacesEl, recognizedFacesEl, detectedHandsEl, facesList;
 let sectionFilter, selectedSectionInfo, sectionPersonCount, trackingStatus;
 let searchSpeed, lastRecognitionTimeEl, processingTimeEl;
@@ -124,6 +125,17 @@ let diagnosticsPrevHandFrames = 0;
 let handFramesProcessedA = 0;
 let handFramesProcessedB = 0;
 let diagnosticsSmallestHandArea = null;
+let recognitionEventTimes = [];
+const RECOGNITION_FPS_WINDOW_MS = 5000;
+
+function recordRecognitionEvent() {
+    const now = performance.now();
+    recognitionEventTimes.push(now);
+    const cutoff = now - RECOGNITION_FPS_WINDOW_MS;
+    while (recognitionEventTimes.length && recognitionEventTimes[0] < cutoff) {
+        recognitionEventTimes.shift();
+    }
+}
 
 // ===================================================================
 // HELPER FUNCTIONS FOR CURRENT CLASS FILTERING
@@ -508,6 +520,7 @@ function initializeDOM() {
     showTrackIDsCheck = document.getElementById('showTrackIDs');
     showLandmarksCheck = document.getElementById('showLandmarks');
     showHandLandmarksCheck = document.getElementById('showHandLandmarks');
+    showPoseJointsCheck = document.getElementById('showPoseJoints');
     detectedFacesEl = document.getElementById('detectedFaces');
     recognizedFacesEl = document.getElementById('recognizedFaces');
     detectedHandsEl = document.getElementById('detectedHands');
@@ -540,25 +553,9 @@ function ensureDiagnosticsPanel() {
 
     diagnosticsPanel = document.createElement('div');
     diagnosticsPanel.id = 'liveDiagnosticsPanel';
-    diagnosticsPanel.style.cssText = [
-        'position: fixed',
-        'bottom: 20px',
-        'right: 20px',
-        'z-index: 9998',
-        'min-width: 240px',
-        'max-width: 320px',
-        'padding: 10px 12px',
-        'border-radius: 10px',
-        'background: rgba(16, 24, 32, 0.86)',
-        'color: #e7f3ff',
-        'font-size: 12px',
-        'line-height: 1.35',
-        'border: 1px solid rgba(94, 173, 255, 0.35)',
-        'backdrop-filter: blur(6px)',
-        'box-shadow: 0 6px 20px rgba(0,0,0,0.28)'
-    ].join(';');
+    diagnosticsPanel.className = 'diagnostics-panel';
 
-    diagnosticsPanel.innerHTML = '<div style="font-weight:600;margin-bottom:6px;">Live Diagnostics</div><div id="liveDiagnosticsContent">Loading...</div>';
+    diagnosticsPanel.innerHTML = '<div class="diagnostics-panel-title">Live Diagnostics</div><div class="diagnostics-panel-content" id="liveDiagnosticsContent">Loading...</div>';
     document.body.appendChild(diagnosticsPanel);
     return diagnosticsPanel;
 }
@@ -579,6 +576,15 @@ function updateDiagnosticsPanel() {
     const recognitionFps = Math.max(0, currentRecognitionCalls - diagnosticsPrevRecognitionCalls);
     const handFps = Math.max(0, currentHandFrames - diagnosticsPrevHandFrames);
 
+    const now = performance.now();
+    const cutoff = now - RECOGNITION_FPS_WINDOW_MS;
+    while (recognitionEventTimes.length && recognitionEventTimes[0] < cutoff) {
+        recognitionEventTimes.shift();
+    }
+    const recognitionFpsWindowed = recognitionEventTimes.length > 0
+        ? (recognitionEventTimes.length * 1000) / RECOGNITION_FPS_WINDOW_MS
+        : 0;
+
     diagnosticsPrevRecognitionCalls = currentRecognitionCalls;
     diagnosticsPrevHandFrames = currentHandFrames;
 
@@ -588,11 +594,11 @@ function updateDiagnosticsPanel() {
     const wsState = wsConnected ? 'connected' : (useWebSocket ? 'reconnecting' : 'http mode');
 
     content.innerHTML = [
-        `<div>Cam A: <strong>${resA}</strong> | Cam B: <strong>${resB}</strong></div>`,
-        `<div>Recognition FPS: <strong>${recognitionFps}</strong> | Hand FPS: <strong>${handFps}</strong></div>`,
-        `<div>Latency: <strong>${latencyMs}ms</strong> | Target FPS: <strong>${targetFPS}</strong></div>`,
-        `<div>TX Side: <strong>${wsCurrentMaxFrameSide}</strong> | JPEG: <strong>${wsCurrentJpegQuality.toFixed(2)}</strong></div>`,
-        `<div>WS: <strong>${wsState}</strong> | Hands: <strong>${trackingStats.handCount || 0}</strong></div>`
+        `<div class="diagnostics-panel-line">Cam A: <strong>${resA}</strong> | Cam B: <strong>${resB}</strong></div>`,
+        `<div class="diagnostics-panel-line">Recognition FPS: <strong>${recognitionFpsWindowed.toFixed(1)}</strong> (inst: ${recognitionFps}) | Hand FPS: <strong>${handFps}</strong></div>`,
+        `<div class="diagnostics-panel-line">Latency: <strong>${latencyMs}ms</strong> | Target FPS: <strong>${targetFPS}</strong></div>`,
+        `<div class="diagnostics-panel-line">TX Side: <strong>${wsCurrentMaxFrameSide}</strong> | JPEG: <strong>${wsCurrentJpegQuality.toFixed(2)}</strong></div>`,
+        `<div class="diagnostics-panel-line">WS: <strong>${wsState}</strong> | Hands: <strong>${trackingStats.handCount || 0}</strong></div>`
     ].join('');
 }
 
@@ -621,6 +627,13 @@ document.addEventListener('DOMContentLoaded', function() {
     // Add event listeners for checkboxes
     showHandLandmarksCheck.addEventListener('change', function(e) {
         showHandLandmarks = e.target.checked;
+        if (cameraActive && autoRecognition) {
+            recognizeFrame();
+        }
+    });
+
+    showPoseJointsCheck.addEventListener('change', function(e) {
+        showPoseJoints = e.target.checked;
         if (cameraActive && autoRecognition) {
             recognizeFrame();
         }
@@ -1124,6 +1137,233 @@ function drawHandsOnOverlay(ctx) {
 }
 
 // ===================================================================
+// POSE JOINTS VISUALIZATION - FULL SKELETON
+// ===================================================================
+
+/**
+ * Draw full skeleton structure on overlay canvas
+ * Shows all 17 YOLO keypoints with connecting lines
+ */
+function drawFullSkeleton(ctx, skeleton) {
+    if (!skeleton || !skeleton.keypoints) return;
+    
+    const keypoints = skeleton.keypoints;
+    const connections = skeleton.connections || [];
+    
+    // First draw the connections (lines) in the background
+    ctx.strokeStyle = 'rgba(100, 200, 255, 0.6)';
+    ctx.lineWidth = 2;
+    
+    connections.forEach(([startIdx, endIdx]) => {
+        const startKp = keypoints[startIdx];
+        const endKp = keypoints[endIdx];
+        
+        // Only draw line if both keypoints are valid (have coordinates)
+        if (startKp && startKp.x !== null && endKp && endKp.x !== null) {
+            ctx.beginPath();
+            ctx.moveTo(startKp.x, startKp.y);
+            ctx.lineTo(endKp.x, endKp.y);
+            ctx.stroke();
+        }
+    });
+    
+    // Then draw the keypoints (circles)
+    keypoints.forEach((kp, index) => {
+        if (kp.x === null || kp.y === null) return;
+        
+        // Color code by body part
+        let color = '#FFD700';  // Default gold
+        let radius = 4;
+        
+        // Head keypoints (larger)
+        if (index === 0) {
+            color = '#FF6347';  // Tomato - nose
+            radius = 5;
+        } else if (index === 1 || index === 2) {
+            color = '#87CEEB';  // Sky blue - eyes
+            radius = 4;
+        } else if (index === 3 || index === 4) {
+            color = '#98FB98';  // Pale green - ears
+            radius = 4;
+        }
+        // Shoulders
+        else if (index === 5 || index === 6) {
+            color = '#FF1493';  // Deep pink - shoulders
+            radius = 5;
+        }
+        // Elbows
+        else if (index === 7 || index === 8) {
+            color = '#FFB6C1';  // Light pink - elbows
+            radius = 4;
+        }
+        // Wrists
+        else if (index === 9 || index === 10) {
+            color = '#00BFFF';  // Deep sky blue - wrists
+            radius = 5;
+        }
+        // Hips
+        else if (index === 11 || index === 12) {
+            color = '#DDA0DD';  // Plum - hips
+            radius = 5;
+        }
+        // Knees
+        else if (index === 13 || index === 14) {
+            color = '#90EE90';  // Light green - knees
+            radius = 4;
+        }
+        // Ankles
+        else if (index === 15 || index === 16) {
+            color = '#F0E68C';  // Khaki - ankles
+            radius = 4;
+        }
+        
+        // Draw main circle
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.arc(kp.x, kp.y, radius, 0, Math.PI * 2);
+        ctx.fill();
+        
+        // Draw white outline
+        ctx.strokeStyle = 'white';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        
+        // Draw label in debug mode
+        if (debugMode && kp.name) {
+            ctx.fillStyle = 'white';
+            ctx.font = 'bold 9px Arial';
+            ctx.strokeStyle = 'black';
+            ctx.lineWidth = 3;
+            ctx.strokeText(kp.name, kp.x + 8, kp.y - 5);
+            ctx.fillText(kp.name, kp.x + 8, kp.y - 5);
+        }
+    });
+}
+
+/**
+ * Draw pose keypoints (joints) on overlay canvas
+ * YOLO pose uses 17 keypoints:
+ * 0: Nose, 1-2: Eyes, 3-4: Ears, 5-6: Shoulders
+ * 7-8: Elbows, 9-10: Wrists, 11-12: Hips
+ * 13-14: Knees, 15-16: Ankles
+ */
+function drawPoseJointsFromResult(ctx, pose_result) {
+    if (!pose_result) return;
+    
+    // Draw left wrist and shoulder if raised
+    if (pose_result.left_raised && pose_result.left_wrist_pos && pose_result.left_shoulder_pos) {
+        drawPoseKeypoint(ctx, pose_result.left_wrist_pos, '#FF69B4', 'Left Wrist', 6);
+        drawPoseKeypoint(ctx, pose_result.left_shoulder_pos, '#00BFFF', 'Left Shoulder', 4);
+        
+        // Draw connecting line
+        ctx.strokeStyle = 'rgba(255, 105, 180, 0.5)';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([5, 5]);
+        ctx.beginPath();
+        ctx.moveTo(pose_result.left_wrist_pos[0], pose_result.left_wrist_pos[1]);
+        ctx.lineTo(pose_result.left_shoulder_pos[0], pose_result.left_shoulder_pos[1]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+    }
+    
+    // Draw right wrist and shoulder if raised
+    if (pose_result.right_raised && pose_result.right_wrist_pos && pose_result.right_shoulder_pos) {
+        drawPoseKeypoint(ctx, pose_result.right_wrist_pos, '#FF1493', 'Right Wrist', 6);
+        drawPoseKeypoint(ctx, pose_result.right_shoulder_pos, '#1E90FF', 'Right Shoulder', 4);
+        
+        // Draw connecting line
+        ctx.strokeStyle = 'rgba(255, 20, 147, 0.5)';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([5, 5]);
+        ctx.beginPath();
+        ctx.moveTo(pose_result.right_wrist_pos[0], pose_result.right_wrist_pos[1]);
+        ctx.lineTo(pose_result.right_shoulder_pos[0], pose_result.right_shoulder_pos[1]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+    }
+}
+
+/**
+ * Draw pose keypoints (joints) on overlay canvas - legacy version for modal_info
+ * YOLO pose uses 17 keypoints:
+ * 0: Nose, 1-2: Eyes, 3-4: Ears, 5-6: Shoulders
+ * 7-8: Elbows, 9-10: Wrists, 11-12: Hips
+ * 13-14: Knees, 15-16: Ankles
+ */
+function drawPoseJoints(ctx, modal_info) {
+    if (!showPoseJoints || !modal_info) return;
+    
+    const pose_result = modal_info.pose_result;
+    if (!pose_result) return;
+    
+    const canvasWidth = ctx && ctx.canvas ? ctx.canvas.width : 640;
+    const canvasHeight = ctx && ctx.canvas ? ctx.canvas.height : 480;
+    
+    // Draw left wrist and shoulder if raised
+    if (pose_result.left_raised && pose_result.left_wrist_pos && pose_result.left_shoulder_pos) {
+        drawPoseKeypoint(ctx, pose_result.left_wrist_pos, '#FF69B4', 'Left Wrist', 6);
+        drawPoseKeypoint(ctx, pose_result.left_shoulder_pos, '#00BFFF', 'Left Shoulder', 4);
+        
+        // Draw connecting line
+        ctx.strokeStyle = 'rgba(255, 105, 180, 0.5)';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([5, 5]);
+        ctx.beginPath();
+        ctx.moveTo(pose_result.left_wrist_pos[0], pose_result.left_wrist_pos[1]);
+        ctx.lineTo(pose_result.left_shoulder_pos[0], pose_result.left_shoulder_pos[1]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+    }
+    
+    // Draw right wrist and shoulder if raised
+    if (pose_result.right_raised && pose_result.right_wrist_pos && pose_result.right_shoulder_pos) {
+        drawPoseKeypoint(ctx, pose_result.right_wrist_pos, '#FF1493', 'Right Wrist', 6);
+        drawPoseKeypoint(ctx, pose_result.right_shoulder_pos, '#1E90FF', 'Right Shoulder', 4);
+        
+        // Draw connecting line
+        ctx.strokeStyle = 'rgba(255, 20, 147, 0.5)';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([5, 5]);
+        ctx.beginPath();
+        ctx.moveTo(pose_result.right_wrist_pos[0], pose_result.right_wrist_pos[1]);
+        ctx.lineTo(pose_result.right_shoulder_pos[0], pose_result.right_shoulder_pos[1]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+    }
+}
+
+/**
+ * Draw a single pose keypoint
+ */
+function drawPoseKeypoint(ctx, pos, color, label, radius) {
+    if (!pos || pos.length < 2) return;
+    
+    const x = pos[0];
+    const y = pos[1];
+    
+    // Draw circle
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.fill();
+    
+    // Draw outline
+    ctx.strokeStyle = 'white';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    
+    // Draw label
+    if (debugMode && label) {
+        ctx.fillStyle = 'white';
+        ctx.font = 'bold 10px Arial';
+        ctx.strokeStyle = 'black';
+        ctx.lineWidth = 3;
+        ctx.strokeText(label, x + 10, y - 5);
+        ctx.fillText(label, x + 10, y - 5);
+    }
+}
+
+// ===================================================================
 // ATTENDANCE FUNCTIONS
 // ===================================================================
 
@@ -1244,41 +1484,19 @@ function showAutoAttendanceToast(studentName, status = 'Present', message = '') 
     if (!container) {
         container = document.createElement('div');
         container.id = 'autoAttendanceToastContainer';
-        container.style.cssText = [
-            'position: fixed',
-            'top: 82px',
-            'right: 20px',
-            'z-index: 10001',
-            'display: flex',
-            'flex-direction: column',
-            'gap: 10px',
-            'max-width: 360px'
-        ].join(';');
+        container.style.cssText = 'position: fixed; top: 82px; right: 20px; z-index: var(--z-tooltip); display: flex; flex-direction: column; gap: 10px; max-width: 360px; pointer-events: none;';
         document.body.appendChild(container);
     }
 
     const toast = document.createElement('div');
-    toast.style.cssText = [
-        'background: linear-gradient(135deg, #16a34a, #15803d)',
-        'color: #fff',
-        'padding: 12px 14px',
-        'border-radius: 10px',
-        'box-shadow: 0 8px 20px rgba(0,0,0,0.22)',
-        'border-left: 4px solid #14532d',
-        'font-family: Segoe UI, Tahoma, sans-serif',
-        'font-size: 13px',
-        'opacity: 0',
-        'transform: translateX(20px)',
-        'transition: opacity 0.22s ease, transform 0.22s ease'
-    ].join(';');
-
+    toast.className = 'attendance-toast';
     toast.innerHTML = `
-        <div style="display:flex;align-items:flex-start;gap:10px;">
-            <i class="fas fa-user-check" style="margin-top:2px;font-size:16px;"></i>
-            <div style="flex:1;min-width:0;">
-                <div style="font-weight:600;line-height:1.2;">Auto Attendance Recorded</div>
-                <div style="opacity:.95;line-height:1.35;word-break:break-word;">${studentName} - ${status}</div>
-                ${message ? `<div style="opacity:.86;font-size:12px;margin-top:2px;">${message}</div>` : ''}
+        <div class="attendance-toast-content">
+            <i class="fas fa-user-check attendance-toast-icon"></i>
+            <div class="attendance-toast-text">
+                <div class="attendance-toast-title">Auto Attendance Recorded</div>
+                <div class="attendance-toast-name">${studentName} - ${status}</div>
+                ${message ? `<div class="attendance-toast-message">${message}</div>` : ''}
             </div>
         </div>
     `;
@@ -1286,18 +1504,16 @@ function showAutoAttendanceToast(studentName, status = 'Present', message = '') 
     container.prepend(toast);
 
     requestAnimationFrame(() => {
-        toast.style.opacity = '1';
-        toast.style.transform = 'translateX(0)';
+        toast.classList.add('show');
     });
 
     setTimeout(() => {
-        toast.style.opacity = '0';
-        toast.style.transform = 'translateX(20px)';
+        toast.classList.remove('show');
         setTimeout(() => {
             if (toast.parentNode) {
                 toast.remove();
             }
-        }, 220);
+        }, 150);
     }, 2500);
 }
 
@@ -1309,76 +1525,33 @@ function showAttendanceNotification(studentName, success = true, message = '') {
         existingNotification.remove();
     }
     
-    const bgColor = success 
-        ? 'linear-gradient(135deg, #4CAF50, #2E7D32)' 
-        : 'linear-gradient(135deg, #f44336, #B71C1C)';
-    
-    const borderColor = success ? '#1B5E20' : '#B71C1C';
     const icon = success ? 'fa-user-check' : 'fa-exclamation-triangle';
     const title = success ? 'Attendance Recorded' : 'Attendance Failed';
+    const statusClass = success ? 'success' : 'error';
     
-    // Create notification element
+    // Create notification element using CSS classes
     const notification = document.createElement('div');
     notification.id = 'attendanceNotification';
+    notification.className = `attendance-notification ${statusClass}`;
     notification.innerHTML = `
-        <div style="
-            position: fixed;
-            bottom: 80px;
-            right: 20px;
-            z-index: 9999;
-            min-width: 300px;
-            max-width: 350px;
-            background: ${bgColor};
-            color: white;
-            padding: 12px 15px;
-            border-radius: 10px;
-            box-shadow: 0 4px 12px rgba(0,0,0,0.2);
-            border-left: 4px solid ${borderColor};
-            animation: slideUp 0.3s ease-out, fadeOut 0.3s ease-in 3.7s;
-            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-        ">
-            <div style="display: flex; align-items: center; gap: 10px;">
-                <i class="fas ${icon}" style="font-size: 20px;"></i>
-                <div style="flex: 1;">
-                    <div style="font-weight: 600; font-size: 14px; margin-bottom: 2px;">
-                        ${title}
-                    </div>
-                    <div style="font-size: 12px; opacity: 0.95;">
-                        ${studentName}
-                        ${message ? `<br><small>${message}</small>` : ''}
-                    </div>
+        <div class="attendance-notification-content">
+            <i class="fas ${icon} attendance-notification-icon"></i>
+            <div class="attendance-notification-text">
+                <div class="attendance-notification-title">${title}</div>
+                <div class="attendance-notification-detail">
+                    ${studentName}
+                    ${message ? `<br><small>${message}</small>` : ''}
                 </div>
             </div>
         </div>
     `;
     
-    // Add CSS animations
-    const style = document.createElement('style');
-    style.textContent = `
-        @keyframes slideUp {
-            from {
-                transform: translateY(20px);
-                opacity: 0;
-            }
-            to {
-                transform: translateY(0);
-                opacity: 1;
-            }
-        }
-        @keyframes fadeOut {
-            from { opacity: 1; }
-            to { opacity: 0; }
-        }
-    `;
-    
-    document.head.appendChild(style);
     document.body.appendChild(notification);
     
     // Auto-remove after appropriate time
     setTimeout(() => {
         if (notification.parentNode) {
             notification.remove();
-            style.remove();
         }
     }, success ? 2000 : 4000);
 }
@@ -1386,26 +1559,12 @@ function showAttendanceNotification(studentName, success = true, message = '') {
 // Add attendance status indicator
 function addAttendanceStatusIndicator() {
     const statusHTML = `
-        <div id="attendanceStatusBar" style="
-            position: fixed;
-            bottom: 20px;
-            left: 20px;
-            z-index: 9998;
-            background: rgba(0,0,0,0.8);
-            color: white;
-            padding: 10px 15px;
-            border-radius: 10px;
-            font-size: 12px;
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            backdrop-filter: blur(5px);
-        ">
-            <div>
-                <div><i class="fas fa-calendar-check me-1"></i>Today's Attendance</div>
-                <div id="attendanceCounter">Marked: <span id="markedCount">0</span></div>
+        <div id="attendanceStatusBar" class="attendance-status-bar">
+            <div class="attendance-status-info">
+                <div class="attendance-status-line"><i class="fas fa-calendar-check me-2"></i>Today's Attendance</div>
+                <div class="attendance-status-line" id="attendanceCounter">Marked: <span id="markedCount">0</span></div>
             </div>
-            <button onclick="showAttendanceSummary()" class="btn btn-sm btn-info">
+            <button onclick="showAttendanceSummary()" class="btn btn-sm btn-info" title="View attendance summary">
                 <i class="fas fa-list"></i>
             </button>
             <button onclick="showConsecutiveAbsenceNotifications()" class="btn btn-sm btn-warning" title="3 consecutive absents">
@@ -1451,8 +1610,8 @@ async function showAttendanceSummary() {
 
             const modalHTML = `
                 <div class="modal fade" id="attendanceSummaryModal" tabindex="-1">
-                    <div class="modal-dialog modal-xl" style="max-width: 1600px !important; width: 98% !important; margin: 1.75rem auto !important;">
-                        <div class="modal-content" style="border-radius: 15px; width: 100% !important; max-width: none !important;">
+                    <div class="modal-dialog modal-xl">
+                        <div class="modal-content">
                             <div class="modal-header bg-primary text-white">
                                 <h5 class="modal-title">
                                     <i class="fas fa-clipboard-list me-2"></i>
@@ -1468,7 +1627,7 @@ async function showAttendanceSummary() {
                                 </button>
                                 <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
                             </div>
-                            <div class="modal-body" style="padding: 2rem; width: 100%;">
+                            <div class="modal-body">
                                 <div class="alert alert-success" style="padding: 1.25rem; font-size: 1.1rem; border-radius: 8px;">
                                     <i class="fas fa-calendar-check me-2"></i>
                                     Date: ${result.date} | Present: ${presentCount} / ${totalCount}
@@ -1481,8 +1640,8 @@ async function showAttendanceSummary() {
                                     <span class="badge bg-info text-dark">Excused: ${filteredAttendanceList.filter(s => s.status === 'Excused').length}</span>
                                 </div>
                                 
-                                <div class="table-responsive" style="margin-top: 1.5rem; width: 100%;">
-                                    <table class="table table-hover" style="font-size: 1.05rem; width: 100%;">
+                                <div class="table-responsive">
+                                    <table class="table table-hover">
                                         <thead class="table-light">
                                             <tr>
                                                 <th style="padding: 1rem;">#</th>
@@ -2073,32 +2232,41 @@ async function startCamera() {
             selectedB = temp;
         }
 
+        let dualCameraSuccess = false;
+        
         if (video2 && selectedA && selectedB) {
             const idA = selectedA.deviceId;
             const idB = selectedB.deviceId;
 
-            const opened = await openDualStreamsWithCommonPreset(idA, idB);
-            const streamA = opened.streamA;
-            const streamB = opened.streamB;
+            try {
+                const opened = await openDualStreamsWithCommonPreset(idA, idB);
+                const streamA = opened.streamA;
+                const streamB = opened.streamB;
 
-            video.srcObject = streamA;
-            video2.srcObject = streamB;
-            currentStream = streamA;
-            currentStreamB = streamB;
+                video.srcObject = streamA;
+                video2.srcObject = streamB;
+                currentStream = streamA;
+                currentStreamB = streamB;
 
-            // Wait for both to be ready
-            await Promise.all([
-                new Promise((resolve) => { video.onloadedmetadata = () => { video.play(); resolve(); }; }),
-                new Promise((resolve) => { video2.onloadedmetadata = () => { video2.play(); resolve(); }; })
-            ]);
+                // Wait for both to be ready
+                await Promise.all([
+                    new Promise((resolve) => { video.onloadedmetadata = () => { video.play(); resolve(); }; }),
+                    new Promise((resolve) => { video2.onloadedmetadata = () => { video2.play(); resolve(); }; })
+                ]);
 
-            localStorage.setItem(preferredCam1StorageKey, idA);
-            localStorage.setItem(preferredCam2StorageKey, idB);
+                localStorage.setItem(preferredCam1StorageKey, idA);
+                localStorage.setItem(preferredCam2StorageKey, idB);
 
-            // Resize overlays after both streams start
-            resizeCanvasToVideo();
-            if (noCamera2Div) noCamera2Div.style.display = 'none';
-        } else {
+                // Resize overlays after both streams start
+                resizeCanvasToVideo();
+                if (noCamera2Div) noCamera2Div.style.display = 'none';
+                dualCameraSuccess = true;
+            } catch (dualError) {
+                console.warn('[Camera] Dual camera setup failed, falling back to single camera mode:', dualError);
+            }
+        }
+        
+        if (!dualCameraSuccess) {
             // Fallback to single camera
             const openedSingle = selectedA
                 ? await openSingleStreamBestPreset(selectedA.deviceId)
@@ -2476,6 +2644,7 @@ async function recognizeFrame() {
             const result = await response.json();
             if (result.success) {
                 trackingStats.recognitionCalls++;
+                recordRecognitionEvent();
                 lastRecognitionTime = new Date();
                 lastRecognitionTimeEl.textContent = lastRecognitionTime.toLocaleTimeString();
 
@@ -2870,11 +3039,14 @@ function requestAnimationLoop() {
     if (deltaTime >= targetInterval) {
         lastFrameTime = currentTime - (deltaTime % targetInterval);
         
-        if (useWebSocket && wsConnected) {
-            // Send frame via WebSocket
-            sendFrameViaWebSocket();
+        if (useWebSocket) {
+            // Keep WS as the primary transport; avoid auto-poll fallback traffic.
+            if (wsConnected) {
+                sendFrameViaWebSocket();
+            } else if (!ws) {
+                connectWebSocket();
+            }
         } else {
-            // Fallback to HTTP
             recognizeFrame();
         }
     }
@@ -2942,15 +3114,16 @@ function connectWebSocket() {
                 console.log(`Reconnecting WebSocket (attempt ${wsReconnectAttempts}/${wsMaxReconnectAttempts})...`);
                 setTimeout(connectWebSocket, wsReconnectDelay);
             } else if (wsReconnectAttempts >= wsMaxReconnectAttempts) {
-                console.log('Max reconnection attempts reached, falling back to HTTP');
-                useWebSocket = false;
+                console.log('Max immediate reconnect attempts reached; keep WS mode and retry shortly');
+                setTimeout(connectWebSocket, 5000);
             }
         };
         
     } catch (error) {
         console.error('Error creating WebSocket:', error);
         wsConnected = false;
-        useWebSocket = false; // Fallback to HTTP
+        // Keep WS mode enabled and retry soon; avoids degrading to HTTP polling.
+        setTimeout(connectWebSocket, 3000);
     }
 }
 
@@ -3047,29 +3220,34 @@ function tuneWebSocketTransport(latencyMs) {
 
     const prevFrameSide = wsCurrentMaxFrameSide;
 
+    // PERF OPTIMIZATION: More conservative tuning to prevent oscillation
     // High latency: reduce transport load to preserve responsiveness.
-    if (latencyMs > 420) {
+    // Increased threshold from 420ms to 500ms to avoid aggressive downsizing during brief spikes
+    if (latencyMs > 500) {
         if (WS_ADAPTIVE_FPS_ENABLED) {
             targetFPS = Math.max(RECOGNITION_FPS_MIN, targetFPS - 1);
         }
-        wsCurrentMaxFrameSide = Math.max(WS_FRAME_SIDE_MIN, wsCurrentMaxFrameSide - 40);
-        wsCurrentJpegQuality = Math.max(0.58, wsCurrentJpegQuality - 0.015);
+        // Reduced step from 40px to 20px to make adjustments more gradual
+        wsCurrentMaxFrameSide = Math.max(WS_FRAME_SIDE_MIN, wsCurrentMaxFrameSide - 20);
+        wsCurrentJpegQuality = Math.max(0.62, wsCurrentJpegQuality - 0.010);
         wsAdaptiveLastTuneAt = now;
-        if (Math.abs(wsCurrentMaxFrameSide - prevFrameSide) >= 40) {
+        if (Math.abs(wsCurrentMaxFrameSide - prevFrameSide) >= 20) {
             sendWebSocketConfig();
         }
         return;
     }
 
     // Low latency: safely improve visual detail and update rate.
-    if (latencyMs < 240 && !isProcessingA && !isProcessingB) {
+    // Increased threshold from 240ms to 300ms; require better latency before upscaling
+    if (latencyMs < 300 && !isProcessingA && !isProcessingB) {
         if (WS_ADAPTIVE_FPS_ENABLED) {
             targetFPS = Math.min(RECOGNITION_FPS_MAX, targetFPS + 1);
         }
-        wsCurrentMaxFrameSide = Math.min(WS_FRAME_SIDE_MAX, wsCurrentMaxFrameSide + 60);
-        wsCurrentJpegQuality = Math.min(0.74, wsCurrentJpegQuality + 0.015);
+        // Reduced step from 60px to 30px to make improvements more gradual
+        wsCurrentMaxFrameSide = Math.min(WS_FRAME_SIDE_MAX, wsCurrentMaxFrameSide + 30);
+        wsCurrentJpegQuality = Math.min(0.70, wsCurrentJpegQuality + 0.010);
         wsAdaptiveLastTuneAt = now;
-        if (Math.abs(wsCurrentMaxFrameSide - prevFrameSide) >= 40) {
+        if (Math.abs(wsCurrentMaxFrameSide - prevFrameSide) >= 20) {
             sendWebSocketConfig();
         }
     }
@@ -3113,6 +3291,7 @@ function handleWebSocketMessage(data) {
 
     if (data.type === 'recognition_result') {
         trackingStats.recognitionCalls++;
+        recordRecognitionEvent();
         lastRecognitionTime = new Date();
         lastRecognitionTimeEl.textContent = lastRecognitionTime.toLocaleTimeString();
 
@@ -3327,63 +3506,21 @@ function drawRecognitionResults(faces, originalCanvas = null, targetOverlay = nu
         ctx.lineWidth = hasModal ? 3 : (isTracked ? 2.5 : 2);
         ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
         
-        // Build label with name and ID
-        let nameLabel = `${face.name}`;
-        let idLabel = '';
-        
-        // Add student ID if available
-        if (face.id_number && face.id_number !== 'N/A' && face.id_number !== 'Unknown') {
-            idLabel = `ID: ${face.id_number}`;
-        }
-        
-        // Create combined text for width calculation
-        let combinedText = nameLabel;
-        if (idLabel) {
-            combinedText += ' ' + idLabel;
-        }
-        combinedText += ` (${Math.round(face.confidence * 100)}%)`;
-        
-        ctx.font = 'bold 14px Arial';
-        const textWidth = ctx.measureText(combinedText).width;
-        
-        // Calculate label height based on whether we have ID
-        const labelHeight = idLabel ? 50 : 35; // Taller if we have ID
-        
-        // Draw label background
-        ctx.fillStyle = labelColor;
-        ctx.fillRect(x1, y1 - labelHeight, textWidth + 15, labelHeight);
-        
-        // Draw name (first line)
-        ctx.fillStyle = 'white';
-        ctx.font = 'bold 14px Arial';
-        ctx.fillText(nameLabel, x1 + 8, y1 - (idLabel ? 25 : 20));
-        
-        // Draw student ID (second line) if available
-        if (idLabel) {
-            ctx.font = 'bold 12px Arial';
-            ctx.fillText(idLabel, x1 + 8, y1 - 8);
-        }
-        
-        // Draw confidence (third line or second line if no ID)
-        ctx.font = '10px Arial';
-        const confidenceY = idLabel ? y1 + 3 : y1 - 5;
-        ctx.fillText(`Confidence: ${Math.round(face.confidence * 100)}%`, x1 + 8, confidenceY);
-        
-        // Draw other info below
-        let infoYOffset = idLabel ? 15 : 5;
-        
-        if (face.section && face.section !== 'Unknown') {
-            ctx.fillText(`Section: ${face.section}`, x1 + 8, y1 + infoYOffset);
-            infoYOffset += 10;
-        }
-        
-        if (isTracked) {
-            ctx.fillText(`Tracked`, x1 + 8, y1 + infoYOffset);
-            infoYOffset += 10;
-        }
-        
-        if (hasModal) {
-            ctx.fillText(`✋ Hand Raised`, x1 + 8, y1 + infoYOffset);
+        // Compact transparent tag: display only student name.
+        const hasStudentName = face.name && face.name !== 'Unknown';
+        if (hasStudentName) {
+            const nameLabel = `${face.name}`;
+            ctx.font = '600 11px Arial';
+            const textWidth = ctx.measureText(nameLabel).width;
+            const padX = 6;
+            const tagHeight = 16;
+            const tagY = Math.max(2, y1 - tagHeight - 2);
+
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
+            ctx.fillRect(x1, tagY, textWidth + (padX * 2), tagHeight);
+
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.96)';
+            ctx.fillText(nameLabel, x1 + padX, tagY + 12);
         }
         
         // Draw landmarks if enabled (scale landmarks to overlay)
@@ -3445,6 +3582,17 @@ function drawRecognitionResults(faces, originalCanvas = null, targetOverlay = nu
             
             ctx.setLineDash([]); // Reset dash
         }
+        
+        // Draw pose joints if enabled
+        // Draw full skeleton from face (all students when "Show Pose Joints" is enabled)
+        if (showPoseJoints && face.skeleton) {
+            drawFullSkeleton(ctx, face.skeleton);
+        }
+        
+        // Also draw modal pose joints if available
+        if (face.modal_info && face.modal_info.modal_active && face.modal_info.pose_result) {
+            drawPoseJointsFromResult(ctx, face.modal_info.pose_result);
+        }
     });
     
     // Reset transform for next frame
@@ -3458,6 +3606,20 @@ function drawRecognitionResults(faces, originalCanvas = null, targetOverlay = nu
 const MODAL_FACE_OUTPUT_SIZE = 320;
 const MODAL_FACE_FILL_RATIO = 0.62;
 
+// Normalize camera_slot from backend to camera format ('A' or 'B')
+function normalizeCameraSlot(cameraSlotOrCamera) {
+    if (!cameraSlotOrCamera) return 'A';
+    const normalized = String(cameraSlotOrCamera).toLowerCase().trim();
+    
+    // Check for Camera 2 / Camera B variants
+    if (normalized.match(/^(camera2|camera_b|camera_2|cam2|cam_b|b)$/)) {
+        return 'B';
+    }
+    
+    // All other cases default to Camera A
+    return 'A';
+}
+
 // Show hand raise modal
 function showHandRaiseModal(modalInfo, faceImageData = null) {
     // Only show if we don't already have a modal active and hand detection is enabled
@@ -3467,9 +3629,10 @@ function showHandRaiseModal(modalInfo, faceImageData = null) {
     }
     
     currentModalTrackId = modalInfo.track_id;
+    const normalizedCameraForSession = normalizeCameraSlot(modalInfo?.camera || modalInfo?.camera_slot);
     currentModalSessionId =
         modalInfo.modal_session_id ||
-        (modalInfo.camera === 'B' ? sessionIdB : sessionIdA) ||
+        (normalizedCameraForSession === 'B' ? sessionIdB : sessionIdA) ||
         sessionId;
     
     // Update modal content
@@ -3492,7 +3655,8 @@ function showHandRaiseModal(modalInfo, faceImageData = null) {
     // Prefer provided server-cropped image (already aligned). Fall back to live capture.
     // Determine source video element for live capture and whether it is visually mirrored.
     let srcVideo = video;
-    if (modalInfo && modalInfo.camera === 'B' && video2) srcVideo = video2;
+    const normalizedCamera = normalizeCameraSlot(modalInfo?.camera || modalInfo?.camera_slot);
+    if (normalizedCamera === 'B' && video2) srcVideo = video2;
     let faceImageToShow = faceImageData || captureFaceImageFromVideo(modalInfo, srcVideo);
     const shouldFlip = faceImageData ? false : isVideoElementMirrored(srcVideo);
 
@@ -3512,7 +3676,7 @@ function getModalFaceCaptureContext(modalInfo) {
     }
 
     const trackId = String(modalInfo.track_id);
-    const preferredCamera = modalInfo.camera === 'B' ? 'B' : 'A';
+    const preferredCamera = normalizeCameraSlot(modalInfo?.camera || modalInfo?.camera_slot);
     const cameraCandidates = preferredCamera === 'B'
         ? [
             { camera: 'B', faces: lastResultsB, frameSize: lastSourceFrameSizeB },
@@ -3542,7 +3706,8 @@ function getModalFaceCaptureContext(modalInfo) {
 function captureFaceImageFromVideo(modalInfo, videoEl = null) {
     // Determine which video element to use (respect camera id if provided)
     let srcVideo = videoEl || video;
-    if (modalInfo && modalInfo.camera === 'B' && video2) srcVideo = video2;
+    const normalizedCamera = normalizeCameraSlot(modalInfo?.camera || modalInfo?.camera_slot);
+    if (normalizedCamera === 'B' && video2) srcVideo = video2;
 
     // Check if video is ready
     if (!srcVideo || srcVideo.readyState !== 4 || !srcVideo.videoWidth || srcVideo.videoWidth <= 0) {
@@ -3816,12 +3981,14 @@ async function acknowledgeHandRaise() {
 
         loadLiveRecitationPoints();
         
-        // Close modal
+        // Close modal on server to clear backend state
         if (currentModalTrackId) {
             closeModalOnServer();
         }
 
+        // Hide modal and reset local state for next hand raise
         modal.hide();
+        resetModal();  // Clear currentModalTrackId and currentModalSessionId
 
     } catch (err) {
         console.error("❌ Error sending points:", err);
