@@ -2434,7 +2434,7 @@ def get_student(student_id):
 face_system = face_system.FaceRecognitionSystem(
     fast_mode=True,
     detection_interval=4,
-    detection_resize=640
+    detection_resize=3840
 )
 
 # Lock for thread safety

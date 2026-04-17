@@ -743,7 +743,7 @@ body.modal-open .stats-bar {
     color: white;
     border: none;
     box-shadow: 0 4px 15px rgba(102, 126, 234, 0.4);
-    display: flex;
+    display: none; /* Hidden by default on desktop */
     align-items: center;
     justify-content: center;
     cursor: pointer;
@@ -1881,8 +1881,14 @@ body.modal-open .side-panel {
         margin-right: 0;
     }
     
+    /* Show FAB and attendance bar only on mobile */
     .fab {
+        display: flex !important;
         right: 2rem;
+    }
+    
+    .attendance-status-bar {
+        display: flex !important;
     }
     
     #handRaiseModal .modal-body .row {
@@ -2205,7 +2211,7 @@ body.modal-open .side-panel {
     padding: var(--spacing-md) var(--spacing-lg);
     border-radius: var(--radius-lg);
     font-size: 12px;
-    display: flex;
+    display: none; /* Hidden by default on desktop */
     align-items: center;
     gap: var(--spacing-lg);
     backdrop-filter: blur(5px);
@@ -2255,6 +2261,74 @@ body.modal-open .side-panel {
 .diagnostics-panel-title {
     font-weight: 600;
     margin-bottom: var(--spacing-sm);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: var(--spacing-sm);
+}
+
+.diagnostics-panel-buttons {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+}
+
+.diagnostics-toggle-btn {
+    background: rgba(94, 173, 255, 0.2);
+    border: 1px solid rgba(94, 173, 255, 0.4);
+    color: #5eadff;
+    padding: 4px 8px;
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 11px;
+    transition: all 0.2s ease;
+    min-width: 28px;
+    height: 28px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.diagnostics-toggle-btn:hover {
+    background: rgba(94, 173, 255, 0.35);
+    border-color: rgba(94, 173, 255, 0.6);
+    color: #7ebcff;
+}
+
+.diagnostics-toggle-btn:active {
+    transform: scale(0.95);
+}
+
+/* Persistent toggle button (shown when panel is hidden) */
+.diagnostics-persistent-toggle {
+    position: fixed;
+    bottom: 20px;
+    right: 20px;
+    z-index: var(--z-tooltip);
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    background: rgba(94, 173, 255, 0.2);
+    border: 2px solid rgba(94, 173, 255, 0.5);
+    color: #5eadff;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: all 0.2s ease;
+    font-size: 18px;
+    padding: 0;
+}
+
+.diagnostics-persistent-toggle:hover {
+    background: rgba(94, 173, 255, 0.35);
+    border-color: rgba(94, 173, 255, 0.7);
+    color: #7ebcff;
+    transform: scale(1.1);
+}
+
+.diagnostics-persistent-toggle:active {
+    transform: scale(0.95);
 }
 
 .diagnostics-panel-content {
