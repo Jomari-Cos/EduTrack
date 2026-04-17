@@ -279,12 +279,30 @@
                         <strong id="handCount">0</strong>
                     </div>
                 </div>
-                <div class="stat-item">
+                <div class="stat-item mb-3">
                     <div class="d-flex justify-content-between align-items-center w-100">
                         <small class="text-muted">Optimization</small>
                         <strong id="optimizationRate">100%</strong>
                     </div>
                 </div>
+
+                <div class="compact-form-group">
+                    <label class="d-flex justify-content-between align-items-center mb-2">
+                        <span><i class="fas fa-sliders-h me-1"></i>Recognition Target FPS</span>
+                        <span id="recognitionFpsValue" class="badge bg-info">20</span>
+                    </label>
+                    <div class="input-group input-group-sm">
+                        <input type="number" class="form-control" id="recognitionFpsInput" min="3" max="20" value="20">
+                        <button class="btn btn-outline-secondary" onclick="applyRecognitionFpsManual()" title="Apply FPS">
+                            <i class="fas fa-check"></i>
+                        </button>
+                    </div>
+                    <small class="text-muted d-block mt-1">Range: 3-20 FPS</small>
+                </div>
+
+                <button class="btn btn-outline-warning w-100 mt-2" onclick="resetFpsToDefault()">
+                    <i class="fas fa-redo me-1"></i>Reset FPS to Default
+                </button>
             </div>
 
             <!-- Tab 2: Tracked Faces -->

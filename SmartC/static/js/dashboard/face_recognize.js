@@ -43,7 +43,7 @@ let wsReconnectDelay = 2000;
 let useWebSocket = true; // Toggle between WebSocket and HTTP
 let lastFrameTime = 0;
 const RECOGNITION_FPS_STORAGE_KEY = 'recognitionTargetFps';
-const RECOGNITION_FPS_DEFAULT = 3;
+const RECOGNITION_FPS_DEFAULT = 20;
 const RECOGNITION_FPS_MIN = 3;
 const RECOGNITION_FPS_MAX = 20;
 const WS_ADAPTIVE_FPS_ENABLED = false;
@@ -258,6 +258,33 @@ window.setRecognitionFPS = function setRecognitionFPS(fps) {
     };
 };
 
+// Apply FPS from input field
+window.applyRecognitionFpsManual = function applyRecognitionFpsManual() {
+    const input = document.getElementById('recognitionFpsInput');
+    if (!input) return;
+    const fps = input.value;
+    const applied = applyRecognitionFps(fps, { persist: true, log: true });
+    updateRecognitionFpsDisplay();
+    input.value = applied;
+};
+
+// Reset FPS to default value
+window.resetFpsToDefault = function resetFpsToDefault() {
+    const applied = applyRecognitionFps(RECOGNITION_FPS_DEFAULT, { persist: true, log: true });
+    updateRecognitionFpsDisplay();
+    const input = document.getElementById('recognitionFpsInput');
+    if (input) input.value = applied;
+    console.log('[FPS] Reset to default: ' + RECOGNITION_FPS_DEFAULT + ' FPS');
+};
+
+// Update FPS display in settings
+function updateRecognitionFpsDisplay() {
+    const valueEl = document.getElementById('recognitionFpsValue');
+    const inputEl = document.getElementById('recognitionFpsInput');
+    if (valueEl) valueEl.textContent = targetFPS;
+    if (inputEl) inputEl.value = targetFPS;
+}
+
 // Higher capture resolution helps detect small/far hands in back rows.
 const CAMERA_CAPTURE_CONSTRAINTS = {
     width: { ideal: 3840, max: 3840 },
@@ -377,6 +404,10 @@ let handBoundingBoxesB = [];
 let handProcessingCamera = null; // kept for backwards compatibility
 let lastHandDetectionTimeByCamera = { A: 0, B: 0 };
 let handDetectionThrottle = 100; // 10 FPS (100ms between detections)
+// Error tracking for hand detection per camera
+let handDetectionErrorCountByCamera = { A: 0, B: 0 };
+let handDetectionDisabledByCamera = { A: false, B: false };
+const HAND_DETECTION_MAX_CONSECUTIVE_ERRORS = 5;
 
 function getFaceKey(face, index) {
     if (face && face.track_id) return `track:${face.track_id}`;
@@ -551,13 +582,87 @@ function initializeDOM() {
 function ensureDiagnosticsPanel() {
     if (diagnosticsPanel) return diagnosticsPanel;
 
+    // Create persistent toggle button
+    let persistentBtn = document.getElementById('diagnosticsPersistentToggle');
+    if (!persistentBtn) {
+        persistentBtn = document.createElement('button');
+        persistentBtn.id = 'diagnosticsPersistentToggle';
+        persistentBtn.className = 'diagnostics-persistent-toggle';
+        persistentBtn.innerHTML = '<i class="fas fa-chart-line"></i>';
+        persistentBtn.title = 'Show diagnostics';
+        persistentBtn.onclick = () => showDiagnosticsPanel();
+        document.body.appendChild(persistentBtn);
+    }
+
     diagnosticsPanel = document.createElement('div');
     diagnosticsPanel.id = 'liveDiagnosticsPanel';
     diagnosticsPanel.className = 'diagnostics-panel';
 
-    diagnosticsPanel.innerHTML = '<div class="diagnostics-panel-title">Live Diagnostics</div><div class="diagnostics-panel-content" id="liveDiagnosticsContent">Loading...</div>';
+    diagnosticsPanel.innerHTML = `
+        <div class="diagnostics-panel-title">
+            <span>Live Diagnostics</span>
+            <div class="diagnostics-panel-buttons">
+                <button class="diagnostics-toggle-btn" onclick="toggleDiagnosticsPanel()" title="Hide diagnostics panel">
+                    <i class="fas fa-minus"></i>
+                </button>
+            </div>
+        </div>
+        <div class="diagnostics-panel-content" id="liveDiagnosticsContent">Loading...</div>
+    `;
     document.body.appendChild(diagnosticsPanel);
+    
+    // Restore visibility preference
+    const isDiagnosticsHidden = localStorage.getItem('diagnosticsPanelHidden') === 'true';
+    if (isDiagnosticsHidden) {
+        diagnosticsPanel.style.display = 'none';
+        persistentBtn.style.display = 'flex';
+    } else {
+        persistentBtn.style.display = 'none';
+    }
+    
     return diagnosticsPanel;
+}
+
+// Toggle diagnostics panel visibility
+window.toggleDiagnosticsPanel = function toggleDiagnosticsPanel() {
+    const panel = document.getElementById('liveDiagnosticsPanel');
+    const persistentBtn = document.getElementById('diagnosticsPersistentToggle');
+    if (!panel) return;
+    
+    const isHidden = panel.style.display === 'none';
+    panel.style.display = isHidden ? 'block' : 'none';
+    if (persistentBtn) {
+        persistentBtn.style.display = isHidden ? 'none' : 'flex';
+    }
+    localStorage.setItem('diagnosticsPanelHidden', isHidden ? 'false' : 'true');
+    
+    // Update button text
+    updateDiagnosticsPanelButton();
+};
+
+// Show diagnostics panel if hidden
+window.showDiagnosticsPanel = function showDiagnosticsPanel() {
+    const panel = document.getElementById('liveDiagnosticsPanel');
+    const persistentBtn = document.getElementById('diagnosticsPersistentToggle');
+    if (!panel) return;
+    
+    panel.style.display = 'block';
+    if (persistentBtn) {
+        persistentBtn.style.display = 'none';
+    }
+    localStorage.setItem('diagnosticsPanelHidden', 'false');
+    updateDiagnosticsPanelButton();
+};
+
+// Update the button appearance based on visibility
+function updateDiagnosticsPanelButton() {
+    const panel = document.getElementById('liveDiagnosticsPanel');
+    const btn = panel?.querySelector('.diagnostics-toggle-btn');
+    if (!btn) return;
+    
+    const isHidden = panel.style.display === 'none';
+    btn.innerHTML = isHidden ? '<i class="fas fa-plus"></i>' : '<i class="fas fa-minus"></i>';
+    btn.title = isHidden ? 'Show diagnostics panel' : 'Hide diagnostics panel';
 }
 
 function getVideoResolutionText(videoEl) {
@@ -605,6 +710,7 @@ function updateDiagnosticsPanel() {
 function startDiagnosticsPanel() {
     ensureDiagnosticsPanel();
     updateDiagnosticsPanel();
+    updateDiagnosticsPanelButton();
     if (diagnosticsInterval) clearInterval(diagnosticsInterval);
     diagnosticsInterval = setInterval(updateDiagnosticsPanel, 1000);
 }
@@ -656,6 +762,7 @@ function isHandRaiseModalVisible() {
 // Initialize the application
 function initializeApp() {
     loadRecognitionFpsPreference();
+    updateRecognitionFpsDisplay();
 
     // Generate initial per-camera session IDs
     sessionIdA = generateSessionId();
@@ -2324,6 +2431,10 @@ function stopCamera() {
     if (video2) {
         video2.srcObject = null;
     }
+    
+    // Reset hand detection errors when stopping camera
+    resetHandDetectionErrors('A');
+    resetHandDetectionErrors('B');
 }
 
 function applyVideoContainerAspect(videoEl) {
@@ -2394,6 +2505,63 @@ function resizeCanvasToVideo() {
     }
 }
 
+// Validate video element before processing
+function isVideoElementValid(videoEl, cameraLabel = 'A') {
+    if (!videoEl) {
+        if (debugMode) console.warn(`[MediaPipe] Video element ${cameraLabel} is null`);
+        return false;
+    }
+    
+    // Check readyState
+    if (videoEl.readyState !== videoEl.HAVE_ENOUGH_DATA) {
+        if (debugMode) console.warn(`[MediaPipe] Video ${cameraLabel} readyState not HAVE_ENOUGH_DATA (${videoEl.readyState})`);
+        return false;
+    }
+    
+    // Check video dimensions
+    if (!videoEl.videoWidth || !videoEl.videoHeight || videoEl.videoWidth <= 0 || videoEl.videoHeight <= 0) {
+        if (debugMode) console.warn(`[MediaPipe] Video ${cameraLabel} has invalid dimensions: ${videoEl.videoWidth}x${videoEl.videoHeight}`);
+        return false;
+    }
+    
+    // Check if video track is alive
+    const tracks = videoEl.srcObject?.getVideoTracks?.();
+    if (!tracks || tracks.length === 0 || tracks.some(t => t.readyState !== 'live')) {
+        if (debugMode) console.warn(`[MediaPipe] Video ${cameraLabel} track is not live`);
+        return false;
+    }
+    
+    return true;
+}
+
+// Reset error count for a camera
+function resetHandDetectionErrors(cameraLabel) {
+    handDetectionErrorCountByCamera[cameraLabel] = 0;
+    handDetectionDisabledByCamera[cameraLabel] = false;
+}
+
+// Handle hand detection error with recovery
+function handleHandDetectionError(cameraLabel, err) {
+    handDetectionErrorCountByCamera[cameraLabel] = (handDetectionErrorCountByCamera[cameraLabel] || 0) + 1;
+    
+    console.error(`MediaPipe send error (${cameraLabel}):`, err, `(${handDetectionErrorCountByCamera[cameraLabel]} consecutive)`);
+    
+    // If too many consecutive errors, disable hand detection for this camera
+    if (handDetectionErrorCountByCamera[cameraLabel] >= HAND_DETECTION_MAX_CONSECUTIVE_ERRORS) {
+        handDetectionDisabledByCamera[cameraLabel] = true;
+        console.warn(`[MediaPipe] Hand detection disabled for camera ${cameraLabel} due to repeated errors`);
+        
+        // Clear any detected hands for this camera
+        if (cameraLabel === 'B') {
+            detectedHandsB = [];
+            handBoundingBoxesB = [];
+        } else {
+            detectedHandsA = [];
+            handBoundingBoxesA = [];
+        }
+    }
+}
+
 // Process video frames for hand detection
 async function processHandDetection() {
     if (!cameraActive || !handsInitialized || !enableHandDetection) {
@@ -2404,20 +2572,25 @@ async function processHandDetection() {
         return;
     }
     
-    if (video.readyState === video.HAVE_ENOUGH_DATA && handsA) {
+    // Process camera A (primary)
+    if (isVideoElementValid(video, 'A') && handsA && !handDetectionDisabledByCamera.A) {
         try {
             await handsA.send({ image: video });
+            // Success: reset error count
+            resetHandDetectionErrors('A');
         } catch (err) {
-            console.error('MediaPipe send error (A):', err);
+            handleHandDetectionError('A', err);
         }
     }
 
-    // Also process secondary camera if available
-    if (video2 && video2.readyState === video2.HAVE_ENOUGH_DATA && handsB) {
+    // Process camera B (secondary) if available and not disabled
+    if (video2 && !handDetectionDisabledByCamera.B && isVideoElementValid(video2, 'B') && handsB) {
         try {
             await handsB.send({ image: video2 });
+            // Success: reset error count
+            resetHandDetectionErrors('B');
         } catch (err) {
-            console.error('MediaPipe send error (B):', err);
+            handleHandDetectionError('B', err);
         }
     }
     
@@ -2432,6 +2605,10 @@ async function toggleCamera() {
     if (!cameraActive) {
         const success = await startCamera();
         if (success) {
+            // Reset hand detection errors for new camera session
+            resetHandDetectionErrors('A');
+            resetHandDetectionErrors('B');
+            
             cameraActive = true;
             toggleCameraBtn.innerHTML = '<i class="fas fa-pause me-2"></i>Stop Camera';
             toggleCameraBtn.classList.remove('btn-primary');
@@ -2482,6 +2659,10 @@ async function retryCamera() {
     if (noCamera2Div) noCamera2Div.style.display = 'none';
     const success = await startCamera();
     if (success) {
+        // Reset hand detection errors for retry
+        resetHandDetectionErrors('A');
+        resetHandDetectionErrors('B');
+        
         cameraActive = true;
         toggleCameraBtn.innerHTML = '<i class="fas fa-pause me-2"></i>Stop Camera';
         toggleCameraBtn.classList.remove('btn-primary');
