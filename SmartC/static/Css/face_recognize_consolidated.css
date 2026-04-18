@@ -2256,6 +2256,11 @@ body.modal-open .side-panel {
     box-shadow: var(--shadow-xl);
     user-select: none;
     font-family: 'Segoe UI', Tahoma, sans-serif;
+    transition: all 0.3s ease;
+}
+
+.diagnostics-panel.hidden {
+    display: none;
 }
 
 .diagnostics-panel-title {

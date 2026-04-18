@@ -72,6 +72,8 @@ let smoothedFacesB = new Map();
 let trackingStats = {
     totalFrames: 0,
     recognitionCalls: 0,
+    recognitionCallsA: 0,
+    recognitionCallsB: 0,
     trackedFaces: 0,
     activeTracks: 0,
     handCount: 0
@@ -94,7 +96,7 @@ let detectedFacesEl, recognizedFacesEl, detectedHandsEl, facesList;
 let sectionFilter, selectedSectionInfo, sectionPersonCount, trackingStatus;
 let searchSpeed, lastRecognitionTimeEl, processingTimeEl;
 let dbSections, dbPersons, sessionIdEl, activeTracksEl;
-let recognitionCountEl, optimizationRateEl, handCountEl, trackedFacesCountEl;
+let recognitionCountEl, recognitionCountAEl, recognitionCountBEl, optimizationRateEl, handCountEl, trackedFacesCountEl;
 let attendanceToggleCheck, attendanceStatus; // ADDED
 let faceFollowAggressivenessRange, faceFollowAggressivenessValue;
 
@@ -258,33 +260,6 @@ window.setRecognitionFPS = function setRecognitionFPS(fps) {
     };
 };
 
-// Apply FPS from input field
-window.applyRecognitionFpsManual = function applyRecognitionFpsManual() {
-    const input = document.getElementById('recognitionFpsInput');
-    if (!input) return;
-    const fps = input.value;
-    const applied = applyRecognitionFps(fps, { persist: true, log: true });
-    updateRecognitionFpsDisplay();
-    input.value = applied;
-};
-
-// Reset FPS to default value
-window.resetFpsToDefault = function resetFpsToDefault() {
-    const applied = applyRecognitionFps(RECOGNITION_FPS_DEFAULT, { persist: true, log: true });
-    updateRecognitionFpsDisplay();
-    const input = document.getElementById('recognitionFpsInput');
-    if (input) input.value = applied;
-    console.log('[FPS] Reset to default: ' + RECOGNITION_FPS_DEFAULT + ' FPS');
-};
-
-// Update FPS display in settings
-function updateRecognitionFpsDisplay() {
-    const valueEl = document.getElementById('recognitionFpsValue');
-    const inputEl = document.getElementById('recognitionFpsInput');
-    if (valueEl) valueEl.textContent = targetFPS;
-    if (inputEl) inputEl.value = targetFPS;
-}
-
 // Higher capture resolution helps detect small/far hands in back rows.
 const CAMERA_CAPTURE_CONSTRAINTS = {
     width: { ideal: 3840, max: 3840 },
@@ -339,47 +314,41 @@ async function enforceTrackResolution(stream, preset, label = 'camera') {
 }
 
 async function openDualStreamsWithCommonPreset(deviceIdA, deviceIdB) {
-    for (const preset of CAMERA_RESOLUTION_PRESETS) {
-        let streamA = null;
-        let streamB = null;
-        try {
-            streamA = await openCameraStreamForPreset(deviceIdA, preset);
-            streamB = await openCameraStreamForPreset(deviceIdB, preset);
-            await Promise.all([
-                enforceTrackResolution(streamA, preset, 'camera A'),
-                enforceTrackResolution(streamB, preset, 'camera B')
-            ]);
-            console.log(`[Camera] Using common preset ${preset.label} (${preset.width}x${preset.height}) for both cameras`);
-            return { streamA, streamB, preset };
-        } catch (error) {
-            stopStreamSafe(streamA);
-            stopStreamSafe(streamB);
-            console.warn(`[Camera] Dual preset failed (${preset.width}x${preset.height}), trying lower preset...`, error);
-        }
+    // Locked to 3840x2160 - no preset fallback loop
+    const preset = { width: 3840, height: 2160, label: '4K UHD' };
+    let streamA = null;
+    let streamB = null;
+    try {
+        streamA = await openCameraStreamForPreset(deviceIdA, preset);
+        streamB = await openCameraStreamForPreset(deviceIdB, preset);
+        await Promise.all([
+            enforceTrackResolution(streamA, preset, 'camera A'),
+            enforceTrackResolution(streamB, preset, 'camera B')
+        ]);
+        console.log(`[Camera] Using locked resolution ${preset.label} (${preset.width}x${preset.height}) for both cameras`);
+        return { streamA, streamB, preset };
+    } catch (error) {
+        stopStreamSafe(streamA);
+        stopStreamSafe(streamB);
+        console.error(`[Camera] Failed to start dual cameras at 3840x2160:`, error);
+        throw error;
     }
-
-    throw new Error('Could not start both cameras with a common supported preset');
 }
 
 async function openSingleStreamBestPreset(deviceId) {
-    for (const preset of CAMERA_RESOLUTION_PRESETS) {
-        let stream = null;
-        try {
-            stream = await openCameraStreamForPreset(deviceId, preset);
-            await enforceTrackResolution(stream, preset, 'camera A');
-            console.log(`[Camera] Using preset ${preset.label} (${preset.width}x${preset.height}) for single camera`);
-            return { stream, preset };
-        } catch (error) {
-            stopStreamSafe(stream);
-            console.warn(`[Camera] Single-camera preset failed (${preset.width}x${preset.height}), trying lower preset...`, error);
-        }
+    // Locked to 3840x2160 - no preset fallback loop
+    const preset = { width: 3840, height: 2160, label: '4K UHD' };
+    let stream = null;
+    try {
+        stream = await openCameraStreamForPreset(deviceId, preset);
+        await enforceTrackResolution(stream, preset, 'camera');
+        console.log(`[Camera] Using locked resolution ${preset.label} (${preset.width}x${preset.height}) for single camera`);
+        return { stream, preset };
+    } catch (error) {
+        stopStreamSafe(stream);
+        console.error(`[Camera] Failed to start single camera at 3840x2160:`, error);
+        throw error;
     }
-
-    const stream = await navigator.mediaDevices.getUserMedia({
-        video: { deviceId: { exact: deviceId }, ...CAMERA_CAPTURE_CONSTRAINTS },
-        audio: false
-    });
-    return { stream, preset: null };
 }
 
 // Voice recognition
@@ -403,7 +372,7 @@ let handBoundingBoxesB = [];
 // handProcessingCamera no longer used when using per-camera Hands instances
 let handProcessingCamera = null; // kept for backwards compatibility
 let lastHandDetectionTimeByCamera = { A: 0, B: 0 };
-let handDetectionThrottle = 100; // 10 FPS (100ms between detections)
+let handDetectionThrottle = 50; // 10 FPS (100ms between detections)
 // Error tracking for hand detection per camera
 let handDetectionErrorCountByCamera = { A: 0, B: 0 };
 let handDetectionDisabledByCamera = { A: false, B: false };
@@ -568,6 +537,8 @@ function initializeDOM() {
     sessionIdEl = document.getElementById('sessionId');
     activeTracksEl = document.getElementById('activeTracks');
     recognitionCountEl = document.getElementById('recognitionCount');
+    recognitionCountAEl = document.getElementById('recognitionCountA');
+    recognitionCountBEl = document.getElementById('recognitionCountB');
     optimizationRateEl = document.getElementById('optimizationRate');
     handCountEl = document.getElementById('handCount');
     trackedFacesCountEl = document.getElementById('trackedFacesCount');
@@ -579,90 +550,78 @@ function initializeDOM() {
     attendanceStatus = document.getElementById('attendanceStatus');
 }
 
+function ensurePersistentToggle() {
+    let persistentToggle = document.getElementById('diagnosticsPersistentToggle');
+    if (persistentToggle) return persistentToggle;
+    
+    persistentToggle = document.createElement('button');
+    persistentToggle.id = 'diagnosticsPersistentToggle';
+    persistentToggle.className = 'diagnostics-persistent-toggle';
+    persistentToggle.innerHTML = '📊';
+    persistentToggle.title = 'Show Diagnostics Panel';
+    persistentToggle.addEventListener('click', showDiagnosticsPanel);
+    document.body.appendChild(persistentToggle);
+    
+    return persistentToggle;
+}
+
 function ensureDiagnosticsPanel() {
     if (diagnosticsPanel) return diagnosticsPanel;
-
-    // Create persistent toggle button
-    let persistentBtn = document.getElementById('diagnosticsPersistentToggle');
-    if (!persistentBtn) {
-        persistentBtn = document.createElement('button');
-        persistentBtn.id = 'diagnosticsPersistentToggle';
-        persistentBtn.className = 'diagnostics-persistent-toggle';
-        persistentBtn.innerHTML = '<i class="fas fa-chart-line"></i>';
-        persistentBtn.title = 'Show diagnostics';
-        persistentBtn.onclick = () => showDiagnosticsPanel();
-        document.body.appendChild(persistentBtn);
-    }
 
     diagnosticsPanel = document.createElement('div');
     diagnosticsPanel.id = 'liveDiagnosticsPanel';
     diagnosticsPanel.className = 'diagnostics-panel';
 
-    diagnosticsPanel.innerHTML = `
-        <div class="diagnostics-panel-title">
-            <span>Live Diagnostics</span>
-            <div class="diagnostics-panel-buttons">
-                <button class="diagnostics-toggle-btn" onclick="toggleDiagnosticsPanel()" title="Hide diagnostics panel">
-                    <i class="fas fa-minus"></i>
-                </button>
-            </div>
-        </div>
-        <div class="diagnostics-panel-content" id="liveDiagnosticsContent">Loading...</div>
-    `;
+    diagnosticsPanel.innerHTML = '<div class="diagnostics-panel-title">Live Diagnostics<div class="diagnostics-panel-buttons"><button class="diagnostics-toggle-btn" id="diagnosticsCloseBtn">−</button></div></div><div class="diagnostics-panel-content" id="liveDiagnosticsContent">Loading...</div>';
     document.body.appendChild(diagnosticsPanel);
     
-    // Restore visibility preference
-    const isDiagnosticsHidden = localStorage.getItem('diagnosticsPanelHidden') === 'true';
-    if (isDiagnosticsHidden) {
-        diagnosticsPanel.style.display = 'none';
-        persistentBtn.style.display = 'flex';
+    // Add event listener for close button
+    const closeBtn = diagnosticsPanel.querySelector('#diagnosticsCloseBtn');
+    if (closeBtn) {
+        closeBtn.addEventListener('click', hideDiagnosticsPanel);
+    }
+    
+    // Restore previous visibility state from localStorage
+    if (localStorage.getItem('diagnosticsPanelHidden') === 'true') {
+        diagnosticsPanel.classList.add('hidden');
+        ensurePersistentToggle().style.display = 'flex';
     } else {
-        persistentBtn.style.display = 'none';
+        ensurePersistentToggle().style.display = 'none';
     }
     
     return diagnosticsPanel;
 }
 
-// Toggle diagnostics panel visibility
-window.toggleDiagnosticsPanel = function toggleDiagnosticsPanel() {
+function toggleDiagnosticsPanel() {
     const panel = document.getElementById('liveDiagnosticsPanel');
-    const persistentBtn = document.getElementById('diagnosticsPersistentToggle');
-    if (!panel) return;
-    
-    const isHidden = panel.style.display === 'none';
-    panel.style.display = isHidden ? 'block' : 'none';
-    if (persistentBtn) {
-        persistentBtn.style.display = isHidden ? 'none' : 'flex';
+    if (panel) {
+        panel.classList.toggle('hidden');
+        localStorage.setItem('diagnosticsPanelHidden', panel.classList.contains('hidden'));
+        const persistentToggle = ensurePersistentToggle();
+        persistentToggle.style.display = panel.classList.contains('hidden') ? 'flex' : 'none';
     }
-    localStorage.setItem('diagnosticsPanelHidden', isHidden ? 'false' : 'true');
-    
-    // Update button text
-    updateDiagnosticsPanelButton();
-};
+}
 
-// Show diagnostics panel if hidden
-window.showDiagnosticsPanel = function showDiagnosticsPanel() {
+function showDiagnosticsPanel() {
     const panel = document.getElementById('liveDiagnosticsPanel');
-    const persistentBtn = document.getElementById('diagnosticsPersistentToggle');
-    if (!panel) return;
-    
-    panel.style.display = 'block';
-    if (persistentBtn) {
-        persistentBtn.style.display = 'none';
+    if (panel) {
+        panel.classList.remove('hidden');
+        localStorage.setItem('diagnosticsPanelHidden', false);
     }
-    localStorage.setItem('diagnosticsPanelHidden', 'false');
-    updateDiagnosticsPanelButton();
-};
+    const persistentToggle = document.getElementById('diagnosticsPersistentToggle');
+    if (persistentToggle) {
+        persistentToggle.style.display = 'none';
+    }
+}
 
-// Update the button appearance based on visibility
-function updateDiagnosticsPanelButton() {
+function hideDiagnosticsPanel() {
     const panel = document.getElementById('liveDiagnosticsPanel');
-    const btn = panel?.querySelector('.diagnostics-toggle-btn');
-    if (!btn) return;
-    
-    const isHidden = panel.style.display === 'none';
-    btn.innerHTML = isHidden ? '<i class="fas fa-plus"></i>' : '<i class="fas fa-minus"></i>';
-    btn.title = isHidden ? 'Show diagnostics panel' : 'Hide diagnostics panel';
+    if (panel) {
+        panel.classList.add('hidden');
+        localStorage.setItem('diagnosticsPanelHidden', true);
+    }
+    const persistentToggle = ensurePersistentToggle();
+    persistentToggle.style.display = 'flex';
 }
 
 function getVideoResolutionText(videoEl) {
@@ -710,7 +669,6 @@ function updateDiagnosticsPanel() {
 function startDiagnosticsPanel() {
     ensureDiagnosticsPanel();
     updateDiagnosticsPanel();
-    updateDiagnosticsPanelButton();
     if (diagnosticsInterval) clearInterval(diagnosticsInterval);
     diagnosticsInterval = setInterval(updateDiagnosticsPanel, 1000);
 }
@@ -762,7 +720,6 @@ function isHandRaiseModalVisible() {
 // Initialize the application
 function initializeApp() {
     loadRecognitionFpsPreference();
-    updateRecognitionFpsDisplay();
 
     // Generate initial per-camera session IDs
     sessionIdA = generateSessionId();
@@ -894,7 +851,8 @@ function startStreamHealthWatchdog() {
         if (!cameraActive) return;
 
         const cam1Dead = !currentStream || !currentStream.getVideoTracks().some(t => t.readyState === 'live');
-        const cam2Needed = !!video2;
+        // Only check camera 2 if it's actually being used (has an active stream)
+        const cam2Needed = !!currentStreamB;
         const cam2Dead = cam2Needed && (!currentStreamB || !currentStreamB.getVideoTracks().some(t => t.readyState === 'live'));
 
         if (cam1Dead || cam2Dead) {
@@ -918,7 +876,8 @@ function handleResumeRecovery() {
         if (!cameraActive) return;
 
         const cam1Ready = !!(currentStream && currentStream.getVideoTracks().some(t => t.readyState === 'live'));
-        const cam2Ready = !video2 || !!(currentStreamB && currentStreamB.getVideoTracks().some(t => t.readyState === 'live'));
+        // Only check camera 2 if it's actually being used (has an active stream)
+        const cam2Ready = !currentStreamB || !!(currentStreamB && currentStreamB.getVideoTracks().some(t => t.readyState === 'live'));
         if (!cam1Ready || !cam2Ready) {
             retryCamera();
         }
@@ -2755,10 +2714,16 @@ async function clearTracking() {
         
         const result = await response.json();
         if (result.success) {
-            // Reset tracking stats
+            // Save recognition counters before reset (they persist across tracking clears)
+            const savedCounterA = trackingStats.recognitionCallsA || 0;
+            const savedCounterB = trackingStats.recognitionCallsB || 0;
+            
+            // Reset tracking stats (but NOT recognition counters)
             trackingStats = {
                 totalFrames: 0,
                 recognitionCalls: 0,
+                recognitionCallsA: savedCounterA,  // PRESERVE this
+                recognitionCallsB: savedCounterB,  // PRESERVE this
                 trackedFaces: 0,
                 activeTracks: 0,
                 handCount: 0
@@ -2824,7 +2789,7 @@ async function recognizeFrame() {
             });
             const result = await response.json();
             if (result.success) {
-                trackingStats.recognitionCalls++;
+                // Counter is incremented in WebSocket handler (line 3442) to avoid double-counting
                 recordRecognitionEvent();
                 lastRecognitionTime = new Date();
                 lastRecognitionTimeEl.textContent = lastRecognitionTime.toLocaleTimeString();
@@ -2967,7 +2932,12 @@ function updateTrackingStats(faces) {
     
     // Update UI
     activeTracksEl.textContent = trackingStats.activeTracks;
-    recognitionCountEl.textContent = trackingStats.recognitionCalls;
+    // Global recognition count = sum of both cameras
+    recognitionCountEl.textContent = (trackingStats.recognitionCallsA || 0) + (trackingStats.recognitionCallsB || 0);
+    
+    // Update per-camera recognition counters
+    if (recognitionCountAEl) recognitionCountAEl.textContent = trackingStats.recognitionCallsA;
+    if (recognitionCountBEl) recognitionCountBEl.textContent = trackingStats.recognitionCallsB;
     
     // Count tracked but not yet recognized faces
     const trackedButUnknown = faces.filter(face => face.tracked && !face.recognized);
@@ -3026,11 +2996,14 @@ function stopRecognition() {
 function startRenderLoop() {
     function renderFrame() {
         try {
-            if (video && overlay) {
+            // Only render camera 1 if it has an active stream
+            if (video && video.srcObject && overlay) {
                 const facesA = smoothFacesForRender(lastResultsA || [], smoothedFacesA);
                 drawRecognitionResults(facesA, null, overlay, video, lastSourceFrameSizeA);
             }
-            if (video2 && overlay2) {
+            
+            // Only render camera 2 if it has an active stream AND overlay2 exists
+            if (video2 && video2.srcObject && overlay2) {
                 const facesB = smoothFacesForRender(lastResultsB || [], smoothedFacesB);
                 drawRecognitionResults(facesB, null, overlay2, video2, lastSourceFrameSizeB);
             }
@@ -3471,7 +3444,18 @@ function handleWebSocketMessage(data) {
     }
 
     if (data.type === 'recognition_result') {
-        trackingStats.recognitionCalls++;
+        // Track per-camera recognition calls ONLY - global total is calculated as sum
+        if (normalizedCamera === 'B') {
+            trackingStats.recognitionCallsB++;
+            if (trackingStats.recognitionCallsB % 10 === 0 || trackingStats.recognitionCallsB < 5) {
+                console.log(`📷 Camera B Recognition: ${trackingStats.recognitionCallsB}`);
+            }
+        } else {
+            trackingStats.recognitionCallsA++;
+            if (trackingStats.recognitionCallsA % 10 === 0 || trackingStats.recognitionCallsA < 5) {
+                console.log(`📷 Camera A Recognition: ${trackingStats.recognitionCallsA}`);
+            }
+        }
         recordRecognitionEvent();
         lastRecognitionTime = new Date();
         lastRecognitionTimeEl.textContent = lastRecognitionTime.toLocaleTimeString();
@@ -4814,6 +4798,14 @@ function updateVoiceStatus(status) {
         document.body.appendChild(voiceStatusEl);
     }
     
+    // Show the element
+    voiceStatusEl.style.display = 'flex';
+    
+    // Clear any existing timeout
+    if (voiceStatusEl._hideTimeout) {
+        clearTimeout(voiceStatusEl._hideTimeout);
+    }
+    
     switch(status) {
         case 'active':
             voiceStatusEl.innerHTML = `<i class="fas fa-microphone" style="color: #4CAF50;"></i> Listening...`;
@@ -4826,6 +4818,11 @@ function updateVoiceStatus(status) {
         case 'inactive':
             voiceStatusEl.innerHTML = `<i class="fas fa-microphone" style="color: #9E9E9E;"></i> Voice Ready`;
             voiceStatusEl.style.background = 'rgba(158, 158, 158, 0.9)';
+            
+            // Auto-hide after 1 second
+            voiceStatusEl._hideTimeout = setTimeout(() => {
+                voiceStatusEl.style.display = 'none';
+            }, 1000);
             break;
     }
 }
