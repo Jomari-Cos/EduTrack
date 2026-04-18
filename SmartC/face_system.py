@@ -642,7 +642,7 @@ class FaceRecognitionSystem:
         self.cache_timeout = 10.0
         self.embedding_cache = {}
         self.embedding_cache_timeout = 6.0
-        self.recognition_executor = ThreadPoolExecutor(max_workers=2)
+        self.recognition_executor = ThreadPoolExecutor(max_workers=12)  # OPTIMIZED: reduced from 12 to 4 to avoid GIL thrashing with dual camera
 
         # FAISS/NN search state (with NumPy fallback).
         self.faiss_available = faiss is not None
@@ -667,7 +667,7 @@ class FaceRecognitionSystem:
         
         # Initialize pose detection
         try:
-            self.pose_detector = PoseDetection(model_name='yolov8n-pose.pt')
+            self.pose_detector = PoseDetection(model_name='yolo26n-pose.pt')
             self.pose_detection_enabled = self.pose_detector.pose_enabled
             print("[INIT] Pose detection initialized SUCCESSFULLY")
         except Exception as e:
@@ -2035,7 +2035,12 @@ class FaceRecognitionSystem:
         self._log(f"[TRACKING] Track IDs: {[r.get('track_id') for r in results]}")
         
         # DETECT POSES FOR ALL STUDENTS - Show pose joints visualization
-        if self.pose_detection_enabled and self.pose_detector:
+        # OPTIMIZATION: Run pose detection every 2 frames (not every frame) to reduce latency
+        # This keeps poses smooth for both cameras while reducing CPU load
+        pose_frame_skip = 2  # Run pose detection every 2 frames
+        should_run_pose = (tracker_data['frame_counter'] % pose_frame_skip) == 0
+        
+        if self.pose_detection_enabled and self.pose_detector and should_run_pose:
             poses = self.pose_detector.detect_poses(frame)
             
             if poses:

@@ -2644,6 +2644,14 @@ function updateVoiceStatus(status) {
         document.body.appendChild(voiceStatusEl);
     }
     
+    // Show the element
+    voiceStatusEl.style.display = 'flex';
+    
+    // Clear any existing timeout
+    if (voiceStatusEl._hideTimeout) {
+        clearTimeout(voiceStatusEl._hideTimeout);
+    }
+    
     switch(status) {
         case 'active':
             voiceStatusEl.innerHTML = `<i class="fas fa-microphone" style="color: #4CAF50;"></i> Listening...`;
@@ -2656,6 +2664,11 @@ function updateVoiceStatus(status) {
         case 'inactive':
             voiceStatusEl.innerHTML = `<i class="fas fa-microphone" style="color: #9E9E9E;"></i> Voice Ready`;
             voiceStatusEl.style.background = 'rgba(158, 158, 158, 0.9)';
+            
+            // Auto-hide after 1 second
+            voiceStatusEl._hideTimeout = setTimeout(() => {
+                voiceStatusEl.style.display = 'none';
+            }, 1000);
             break;
     }
 }

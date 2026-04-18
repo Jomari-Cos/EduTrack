@@ -1,5 +1,6 @@
 from flask import Flask, render_template, request, jsonify, redirect, url_for, Response, session, flash, send_from_directory
 from flask_sock import Sock
+from flask_socketio import SocketIO, emit, join_room, leave_room
 import cv2
 from werkzeug.utils import secure_filename
 import os
@@ -11,7 +12,7 @@ import smtplib
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from dotenv import load_dotenv
-import html
+import html 
 
 import pickle
 import threading
@@ -45,6 +46,9 @@ app.secret_key = os.getenv("SECRET_KEY", "fallback-secret-key-change-me")
 
 # Initialize WebSocket support
 sock = Sock(app)
+
+# Initialize SocketIO for real-time face recognition
+socketio = SocketIO(app, cors_allowed_origins="*", async_mode='threading', worker_threads=12)
 
 # Development Config - Auto-reload templates
 app.config["TEMPLATES_AUTO_RELOAD"] = True
@@ -2434,11 +2438,16 @@ def get_student(student_id):
 face_system = face_system.FaceRecognitionSystem(
     fast_mode=True,
     detection_interval=4,
-    detection_resize=3840
+    detection_resize=640  # OPTIMIZED: was 3840 (10x smaller = faster detection)
 )
 
 # Lock for thread safety
 system_lock = threading.Lock()
+# Per-camera locks for parallel processing (avoids serialization bottleneck)
+system_lock_A = threading.Lock()
+system_lock_B = threading.Lock()
+# WebSocket send lock (ensure thread-safe writes to client)
+ws_send_lock = threading.Lock()
 
 # Predefined sections
 DEFAULT_SECTIONS = []  # Your hardcoded defaults
@@ -3095,6 +3104,128 @@ def delete_section():
 # WEBSOCKET ENDPOINT FOR REAL-TIME STREAMING
 # ===================================================================
 
+def _process_websocket_frame(ws, data, ws_config):
+    """Process a single frame in a separate thread for parallel camera handling"""
+    try:
+        image_data = data.get('image', '').split(',')[1]
+        camera_id = data.get('camera', None)
+        frame_seq = data.get('frame_seq', None)
+        
+        # Decode base64 image
+        nparr = np.frombuffer(base64.b64decode(image_data), np.uint8)
+        frame = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+        
+        if frame is None:
+            with ws_send_lock:
+                ws.send(json.dumps({
+                    'type': 'error',
+                    'message': 'Failed to decode image'
+                }))
+            return
+        
+        # Select or create a session id for this camera so tracking is independent
+        if camera_id == 'B':
+            sess = ws_config.get('session_id_B')
+            if not sess:
+                sess = f"{uuid.uuid4()}_B"
+                ws_config['session_id_B'] = sess
+        else:
+            sess = ws_config.get('session_id_A')
+            if not sess:
+                sess = f"{uuid.uuid4()}_A"
+                ws_config['session_id_A'] = sess
+
+        # Process frame with face recognition using per-camera lock
+        # This enables true parallel processing of Camera A and Camera B
+        camera_lock = system_lock_B if camera_id == 'B' else system_lock_A
+        with camera_lock:
+            section_name = ws_config['section']
+            if section_name:
+                section_lookup = {
+                    _normalize_class_value(sec): sec
+                    for sec in face_system.face_database.get('section_list', [])
+                }
+                section_name = section_lookup.get(_normalize_class_value(section_name), section_name)
+
+            camera_slot = 'camera2' if camera_id == 'B' else 'camera1'
+            results, optimization_stats, modal_info = face_system.recognize_faces_with_tracking(
+                frame,
+                section_name,
+                sess,
+                camera_slot=camera_slot,
+                modal_session_id=sess,
+                frame_ts=time.time(),
+                ai_input_max_side=ws_config.get('ai_input_max_side', 960)
+            )
+
+            # Hand landmarks are drawn by frontend MediaPipe; avoid duplicate backend pass.
+            hand_landmarks = []
+
+            if ws_config.get('teacher_scope_enabled'):
+                results, masked_count = _apply_teacher_scope_to_recognition_results(
+                    results,
+                    ws_config.get('teacher_allowed_ids')
+                )
+
+                recognized_count = len([
+                    face for face in results
+                    if face.get('name') != 'Unknown'
+                ])
+                total_faces = len(results)
+                optimization_stats = dict(optimization_stats or {})
+                optimization_stats['recognized_count'] = recognized_count
+                optimization_stats['total_faces'] = total_faces
+                optimization_stats['optimization_rate'] = (
+                    ((total_faces - recognized_count) / total_faces) * 100
+                    if total_faces > 0 else 0
+                )
+
+                active_modal = next(
+                    (face.get('modal_info') for face in results if face.get('modal_info', {}).get('modal_active')),
+                    None
+                )
+                modal_info = active_modal if active_modal else {'modal_active': False}
+            else:
+                masked_count = 0
+        
+        # Send results back to client (include camera id if provided)
+        resp = {
+            'type': 'recognition_result',
+            'faces': results,
+            'optimization_stats': optimization_stats,
+            'modal_info': modal_info,
+            'hand_landmarks': hand_landmarks,
+            'frame_seq': frame_seq,
+            'frame_size': {
+                'width': int(frame.shape[1]),
+                'height': int(frame.shape[0])
+            },
+            'debug_scope': {
+                'scope_enforced': bool(ws_config.get('teacher_scope_enabled')),
+                'allowed_students_count': len(ws_config.get('teacher_allowed_ids') or []),
+                'masked_out_of_scope': int(masked_count or 0),
+            },
+            'session_id': sess,
+            'timestamp': datetime.now().isoformat()
+        }
+        if camera_id is not None:
+            resp['camera'] = camera_id
+
+        # Send result back with WebSocket lock for thread safety
+        with ws_send_lock:
+            ws.send(json.dumps(resp))
+            
+    except Exception as e:
+        print(f"Error in _process_websocket_frame: {e}")
+        try:
+            with ws_send_lock:
+                ws.send(json.dumps({
+                    'type': 'error',
+                    'message': f'Frame processing error: {str(e)}'
+                }))
+        except:
+            pass
+
 @sock.route('/ws/recognize')
 def websocket_recognize(ws):
     """WebSocket endpoint for real-time face recognition streaming"""
@@ -3183,108 +3314,13 @@ def websocket_recognize(ws):
                 
                 # Handle frame data
                 elif msg_type == 'frame':
-                    image_data = data.get('image', '').split(',')[1]
-                    camera_id = data.get('camera', None)
-                    frame_seq = data.get('frame_seq', None)
-                    
-                    # Decode base64 image
-                    nparr = np.frombuffer(base64.b64decode(image_data), np.uint8)
-                    frame = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
-                    
-                    if frame is None:
-                        ws.send(json.dumps({
-                            'type': 'error',
-                            'message': 'Failed to decode image'
-                        }))
-                        continue
-                    
-                    # Select or create a session id for this camera so tracking is independent
-                    if camera_id == 'B':
-                        sess = ws_config.get('session_id_B')
-                        if not sess:
-                            sess = f"{uuid.uuid4()}_B"
-                            ws_config['session_id_B'] = sess
-                    else:
-                        sess = ws_config.get('session_id_A')
-                        if not sess:
-                            sess = f"{uuid.uuid4()}_A"
-                            ws_config['session_id_A'] = sess
-
-                    # Process frame with face recognition
-                    with system_lock:
-                        section_name = ws_config['section']
-                        if section_name:
-                            section_lookup = {
-                                _normalize_class_value(sec): sec
-                                for sec in face_system.face_database.get('section_list', [])
-                            }
-                            section_name = section_lookup.get(_normalize_class_value(section_name), section_name)
-
-                        camera_slot = 'camera2' if camera_id == 'B' else 'camera1'
-                        results, optimization_stats, modal_info = face_system.recognize_faces_with_tracking(
-                            frame,
-                            section_name,
-                            sess,
-                            camera_slot=camera_slot,
-                            modal_session_id=sess,
-                            frame_ts=time.time(),
-                            ai_input_max_side=ws_config.get('ai_input_max_side', 960)
-                        )
-
-                        # Hand landmarks are drawn by frontend MediaPipe; avoid duplicate backend pass.
-                        hand_landmarks = []
-
-                        if ws_config.get('teacher_scope_enabled'):
-                            results, masked_count = _apply_teacher_scope_to_recognition_results(
-                                results,
-                                ws_config.get('teacher_allowed_ids')
-                            )
-
-                            recognized_count = len([
-                                face for face in results
-                                if face.get('name') != 'Unknown'
-                            ])
-                            total_faces = len(results)
-                            optimization_stats = dict(optimization_stats or {})
-                            optimization_stats['recognized_count'] = recognized_count
-                            optimization_stats['total_faces'] = total_faces
-                            optimization_stats['optimization_rate'] = (
-                                ((total_faces - recognized_count) / total_faces) * 100
-                                if total_faces > 0 else 0
-                            )
-
-                            active_modal = next(
-                                (face.get('modal_info') for face in results if face.get('modal_info', {}).get('modal_active')),
-                                None
-                            )
-                            modal_info = active_modal if active_modal else {'modal_active': False}
-                        else:
-                            masked_count = 0
-                    
-                    # Send results back to client (include camera id if provided)
-                    resp = {
-                        'type': 'recognition_result',
-                        'faces': results,
-                        'optimization_stats': optimization_stats,
-                        'modal_info': modal_info,
-                        'hand_landmarks': hand_landmarks,
-                        'frame_seq': frame_seq,
-                        'frame_size': {
-                            'width': int(frame.shape[1]),
-                            'height': int(frame.shape[0])
-                        },
-                        'debug_scope': {
-                            'scope_enforced': bool(ws_config.get('teacher_scope_enabled')),
-                            'allowed_students_count': len(ws_config.get('teacher_allowed_ids') or []),
-                            'masked_out_of_scope': int(masked_count or 0),
-                        },
-                        'session_id': sess,
-                        'timestamp': datetime.now().isoformat()
-                    }
-                    if camera_id is not None:
-                        resp['camera'] = camera_id
-
-                    ws.send(json.dumps(resp))
+                    # Process frame in a separate thread to allow parallel processing of multiple cameras
+                    frame_thread = threading.Thread(
+                        target=_process_websocket_frame,
+                        args=(ws, data, ws_config),
+                        daemon=True
+                    )
+                    frame_thread.start()
                 
                 # Handle ping message (keep-alive)
                 elif msg_type == 'ping':
