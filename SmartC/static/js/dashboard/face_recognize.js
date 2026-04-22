@@ -3488,7 +3488,11 @@ function handleWebSocketMessage(data) {
                     WS Optimization: ${optRate}% (Saved ${savedCalls} calls)
                 `;
 
-                recognitionCountEl.textContent = opt.recognized_count;
+                // NOTE: Do NOT overwrite recognitionCountEl here!
+                // recognitionCountEl shows total recognition CALLS (trackingStats sum)
+                // Not recognized_count (which is face matches). They are different metrics.
+                // The sum calculation happens in updateTrackingStats() at line 2936.
+                
                 optimizationRateEl.textContent = `${optRate}%`;
 
                 if (optRate > 80) {
