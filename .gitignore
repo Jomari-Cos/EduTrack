@@ -4,3 +4,13 @@ __pycache__/
 venv/
 *.key
 *.pem
+
+# Large ML model files (exceed GitHub's 100MB limit)
+*.pt
+*.onnx
+yolov8m_200e.pt
+yolov8m.pt
+yolov8n-pose.pt
+yolov8n.pt
+face_detection_yunet_2023mar.onnx
+SmartC/face_detection_yunet_2023mar.onnx
